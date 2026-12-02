@@ -114,7 +114,7 @@ fn SiteFooter() -> Element {
             div { class: "mx-auto max-w-5xl px-4 sm:px-6 py-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-[13px] text-muted-1",
                 p {
                     "Stomatopod - privacy-friendly web analytics. "
-                    span { class: "text-muted-2", "MIT licensed." }
+                    span { class: "text-muted-2", "AGPL-3.0 licensed." }
                 }
                 div { class: "flex flex-wrap gap-4",
                     Link {

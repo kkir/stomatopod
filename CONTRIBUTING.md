@@ -42,5 +42,10 @@ mise run seed         # demo traffic into a running dev server
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the MIT
-License (see `LICENSE`).
+Stomatopod is licensed under the GNU Affero General Public License v3.0 only
+(see `LICENSE`) and is developed as open core: the same code may also be
+shipped under a commercial license. By contributing, you agree that your
+contributions are licensed under AGPL-3.0, and you grant the maintainer the
+right to relicense them as part of a commercially licensed edition. A
+contributor license agreement (CLA) formalizing this will be added; until
+then, opening a pull request means you accept these terms.

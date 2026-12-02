@@ -254,10 +254,9 @@ pub struct ImportParams {
     pub tag: Vec<String>,
 }
 
-fn import_format(params: &ImportParams, headers: &HeaderMap) -> Result<ImportFormat, Response> {
+fn import_format(params: &ImportParams, headers: &HeaderMap) -> Result<ImportFormat, &'static str> {
     if let Some(f) = params.format.as_deref() {
-        return ImportFormat::parse(f)
-            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "format must be csv or ndjson"));
+        return ImportFormat::parse(f).ok_or("format must be csv or ndjson");
     }
     Ok(headers
         .get(header::CONTENT_TYPE)
@@ -296,7 +295,7 @@ pub async fn import_metrics(
     };
     let format = match import_format(&params, &headers) {
         Ok(f) => f,
-        Err(r) => return r,
+        Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
     let tags = match parse_tag_pairs(&params.tag) {
         Ok(t) => t,

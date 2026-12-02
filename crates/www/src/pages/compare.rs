@@ -56,7 +56,7 @@ const ROWS: &[CompareRow] = &[
     },
     CompareRow {
         label: "License",
-        stomatopod: "MIT",
+        stomatopod: "AGPL-3.0",
         plausible: "AGPL",
         umami: "MIT",
         goatcounter: "EUPL / fair use",
@@ -83,7 +83,7 @@ pub fn Compare() -> Element {
                 "Open source Plausible/Umami alternative on a small VPS"
             }
             p { class: "mt-4 text-text-2 text-[15px] leading-relaxed max-w-2xl",
-                "Stomatopod is MIT open source self-hosted analytics. "
+                "Stomatopod is AGPL-3.0 open source self-hosted analytics. "
                 a {
                     class: "text-teal-hi hover:underline",
                     href: "{GITHUB_URL}",
@@ -98,7 +98,7 @@ pub fn Compare() -> Element {
             Card {
                 title: "Appliance ops, familiar product class".to_string(),
                 p { class: "text-[14px] text-text-2 leading-relaxed",
-                    "Stomatopod sits in the Plausible/Umami-class category with an appliance ops shape: one process, mount a volume, co-host on a small box. One org, many sites, you own the box. MIT licensed."
+                    "Stomatopod sits in the Plausible/Umami-class category with an appliance ops shape: one process, mount a volume, co-host on a small box. One org, many sites, you own the box. AGPL-3.0 licensed."
                 }
                 p { class: "mt-3 text-[14px] text-text-2 leading-relaxed",
                     "Cookieless browser tracker and server-side ingest. Dashboard, REST API, OpenAPI, and the "

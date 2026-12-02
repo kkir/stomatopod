@@ -421,14 +421,14 @@ impl MetricsReader {
             .with_schema(metric_schema());
         let table = ListingTable::try_new(config)?;
         self.ctx
-            .register_table(&table_name(source_id), Arc::new(table))?;
+            .register_table(table_name(source_id), Arc::new(table))?;
         self.registered.write().insert(source_id.to_string());
         info!("Registered DataFusion table: {}", table_name(source_id));
         Ok(())
     }
 
     async fn reregister(&self, source_id: &str) -> Result<()> {
-        let _ = self.ctx.deregister_table(&table_name(source_id));
+        let _ = self.ctx.deregister_table(table_name(source_id));
         self.registered.write().remove(source_id);
         self.register(source_id).await
     }

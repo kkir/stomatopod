@@ -61,7 +61,7 @@ const RIGHT: &[Feature] = &[
         preview: Some(FeaturePreview::Cli),
     },
     Feature {
-        title: "MIT license",
+        title: "AGPL-3.0 license",
         body: "Open source. Fork it, self-host it, or embed the library crates in a larger product.",
         preview: None,
     },
