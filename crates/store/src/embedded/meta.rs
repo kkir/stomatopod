@@ -15,7 +15,7 @@ use stomatopod_core::{
         api_key::{ApiKey, ApiKeyScope},
         digest::{DigestFrequency, DigestSubscription},
         org::{Funnel, Organization, Plan, User, UserRole},
-        site::Site,
+        site::{Site, SourceKind},
     },
     error::StoreError,
     traits::MetaStore,
@@ -72,7 +72,8 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
             timezone   TEXT NOT NULL DEFAULT 'UTC',
             public_key TEXT UNIQUE NOT NULL,
             created_at TEXT NOT NULL,
-            is_active  INTEGER NOT NULL DEFAULT 1
+            is_active  INTEGER NOT NULL DEFAULT 1,
+            kind       TEXT NOT NULL DEFAULT 'web'
         );
         CREATE INDEX IF NOT EXISTS idx_sites_public_key ON sites(public_key);
         CREATE INDEX IF NOT EXISTS idx_sites_org_id ON sites(org_id);
@@ -166,6 +167,8 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     // Must run before v2 seed: older DBs still have channel_id NOT NULL, and
     // insert_default_alerts no longer supplies that column.
     drop_analytics_alert_channel_id(conn)?;
+    // Sites became sources: add `kind` to databases created before it.
+    add_site_kind_column(conn)?;
     // v2: persist tasteful default alert rows for sites that have none.
     // One-shot only (schema_version bump) so deleting them later sticks.
     if version < 2 {
@@ -181,6 +184,20 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     if version < 3 {
         conn.execute(
             "UPDATE schema_version SET version = 3, applied_at = datetime('now') WHERE id = 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Idempotently add `sites.kind` (source kind) to older databases.
+fn add_site_kind_column(conn: &Connection) -> anyhow::Result<()> {
+    let has_kind: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('sites') WHERE name = 'kind'")?
+        .exists([])?;
+    if !has_kind {
+        conn.execute(
+            "ALTER TABLE sites ADD COLUMN kind TEXT NOT NULL DEFAULT 'web'",
             [],
         )?;
     }
@@ -274,8 +291,10 @@ fn row_to_site(row: &rusqlite::Row<'_>) -> rusqlite::Result<Site> {
     let org_id_str: String = row.get(1)?;
     let created_at_str: String = row.get(6)?;
     let is_active: i32 = row.get(7)?;
+    let kind: String = row.get(8)?;
     Ok(Site {
         id: Ulid::from_string(&id_str).unwrap_or_default(),
+        kind: SourceKind::parse(&kind).unwrap_or_default(),
         org_id: Ulid::from_string(&org_id_str).unwrap_or_default(),
         domain: row.get(2)?,
         name: row.get(3)?,
@@ -457,8 +476,8 @@ impl MetaStore for SqliteMeta {
         let site = site.clone();
         db!(self.conn, |conn: &Connection| {
             conn.execute(
-                "INSERT INTO sites (id, org_id, domain, name, timezone, public_key, created_at, is_active)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO sites (id, org_id, domain, name, timezone, public_key, created_at, is_active, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     site.id.to_string(),
                     site.org_id.to_string(),
@@ -468,6 +487,7 @@ impl MetaStore for SqliteMeta {
                     site.public_key,
                     site.created_at.to_rfc3339(),
                     site.is_active as i32,
+                    site.kind.as_str(),
                 ],
             )
             .map_err(StoreError::db)?;
@@ -482,7 +502,7 @@ impl MetaStore for SqliteMeta {
         db!(self.conn, |conn: &Connection| {
             conn.execute(
                 "UPDATE sites
-                 SET org_id = ?2, domain = ?3, name = ?4, timezone = ?5, public_key = ?6, created_at = ?7, is_active = ?8
+                 SET org_id = ?2, domain = ?3, name = ?4, timezone = ?5, public_key = ?6, created_at = ?7, is_active = ?8, kind = ?9
                  WHERE id = ?1",
                 params![
                     site.id.to_string(),
@@ -493,6 +513,7 @@ impl MetaStore for SqliteMeta {
                     site.public_key,
                     site.created_at.to_rfc3339(),
                     site.is_active as i32,
+                    site.kind.as_str(),
                 ],
             )
             .map(|_| ())
@@ -503,7 +524,7 @@ impl MetaStore for SqliteMeta {
     async fn get_site(&self, id: Ulid) -> Result<Option<Site>, StoreError> {
         db!(self.conn, |conn: &Connection| {
             conn.query_row(
-                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active
+                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active, kind
                  FROM sites WHERE id = ?1",
                 params![id.to_string()],
                 row_to_site,
@@ -517,7 +538,7 @@ impl MetaStore for SqliteMeta {
         let key = public_key.to_string();
         db!(self.conn, |conn: &Connection| {
             conn.query_row(
-                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active
+                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active, kind
                  FROM sites WHERE public_key = ?1 AND is_active = 1",
                 params![key],
                 row_to_site,
@@ -531,7 +552,7 @@ impl MetaStore for SqliteMeta {
         let domain = domain.to_string();
         db!(self.conn, |conn: &Connection| {
             conn.query_row(
-                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active
+                "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active, kind
                  FROM sites WHERE domain = ?1 AND is_active = 1 LIMIT 1",
                 params![domain],
                 row_to_site,
@@ -545,7 +566,7 @@ impl MetaStore for SqliteMeta {
         db!(self.conn, |conn: &Connection| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active
+                    "SELECT id, org_id, domain, name, timezone, public_key, created_at, is_active, kind
                      FROM sites WHERE org_id = ?1 ORDER BY created_at ASC",
                 )
                 .map_err(StoreError::db)?;

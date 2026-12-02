@@ -4,5 +4,6 @@ pub mod api_key;
 pub mod digest;
 pub mod event;
 pub mod incident;
+pub mod metric;
 pub mod org;
 pub mod site;

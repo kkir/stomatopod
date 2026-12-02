@@ -189,6 +189,7 @@ fn make_site(org_id: Ulid) -> Site {
 
 fn make_site_with_domain(org_id: Ulid, domain: &str) -> Site {
     Site {
+        kind: stomatopod_core::domain::site::SourceKind::Web,
         id: Ulid::new(),
         org_id,
         domain: domain.into(),

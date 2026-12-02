@@ -15,11 +15,12 @@ use crate::{
         analytics::{EntryPages, ExitPages, RawEventRow, SessionRow, TopSparklines},
         events::EventQuery,
         funnel::{FunnelQuery, FunnelResult},
+        metrics::{MetricInfo, MetricSeriesQuery, MetricSeriesResult},
         pageviews::{Filter, PageviewsQuery, PageviewsResult, TimeRange, TopList, TopListField},
     },
 };
 
-use crate::domain::event::Event;
+use crate::domain::{event::Event, metric::MetricPoint};
 
 /// Primary analytics write + query interface.
 ///
@@ -32,6 +33,25 @@ pub trait StorageBackend: Send + Sync + 'static {
     /// Enqueue a batch of events. Returns only after durability is guaranteed
     /// (WAL flush for the embedded backend; ack for remote backends).
     async fn ingest_events(&self, events: Vec<Event>) -> Result<(), StoreError>;
+
+    /// Enqueue a batch of metric points. Callers validate points first
+    /// (`MetricPoint::validate`); same durability contract as events.
+    async fn ingest_metrics(&self, points: Vec<MetricPoint>) -> Result<(), StoreError>;
+
+    // ---- Metric queries ----
+
+    /// Bucketed time series for one metric, optionally split by a tag.
+    async fn query_metric_series(
+        &self,
+        q: &MetricSeriesQuery,
+    ) -> Result<MetricSeriesResult, StoreError>;
+
+    /// Catalog of metric names seen for a source within `range`.
+    async fn list_metrics(
+        &self,
+        source_id: Ulid,
+        range: &TimeRange,
+    ) -> Result<Vec<MetricInfo>, StoreError>;
 
     // ---- Analytics queries ----
 
