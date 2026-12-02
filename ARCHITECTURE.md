@@ -39,6 +39,19 @@ bin/stoma, bin/seed          CLI and demo seeder
 | `stomatopod-web` | Dashboard UI and process wiring |
 | `stomatopod-www` | Static marketing site (Dioxus SSG) |
 
+## Data model
+
+Two kinds of data, both keyed by a **source** (the `Site` struct, aliased as
+`Source`, with a `kind` of `web`, `http`, `otlp` or `file`):
+
+| Type | Shape | Storage |
+|------|-------|---------|
+| Event | name, timestamp, JSON properties (+ web columns for tracker events) | `<data>/parquet/<source>/date=<day>/`, WAL in `<data>/wal/` |
+| Metric point | name, timestamp, f64 value, string tags | `<data>/metrics/<source>/date=<day>/`, WAL in `<data>/wal-metrics/` |
+
+Metric tags are stored as canonical JSON. Series queries aggregate per
+`(bucket, tag set)` in DataFusion, then filter and group by tag value in Rust.
+
 ## Trait boundary
 
 All query and metadata access goes through:
@@ -64,7 +77,7 @@ A private multi-tenant SaaS can:
 4. Skip `stomatopod-store`, appliance bootstrap, and (usually) `stomatopod-web`.
 
 ```
-  OSS (MIT)           core + ingest + alerts
+  OSS (AGPL-3.0)      core + ingest + alerts
                            │
   Private SaaS        implements StorageBackend + MetaStore
                       multi-tenant auth / API / UI

@@ -38,7 +38,7 @@ pub fn Home() -> Element {
                         "Privacy-friendly web analytics you run yourself"
                     }
                     p { class: "mt-5 text-text-2 text-base sm:text-lg leading-relaxed max-w-xl",
-                        "Cookieless tracking, a dashboard, REST API, and CLI - one light binary with embedded storage. Co-host on a small VPS or the same machine as your product. MIT licensed."
+                        "Cookieless tracking, a dashboard, REST API, and CLI - one light binary with embedded storage. Co-host on a small VPS or the same machine as your product. AGPL-3.0 licensed."
                     }
                     div { class: "mt-8 flex flex-wrap items-center gap-3",
                         Link {

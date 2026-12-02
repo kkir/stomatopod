@@ -1,0 +1,646 @@
+//! Metric points: WAL → in-memory buffer → Parquet, queried with DataFusion.
+//!
+//! Layout mirrors events but lives in its own directories so the two streams
+//! never mix: `<data>/wal-metrics/` and `<data>/metrics/<source>/date=<day>/`.
+//! Each source gets its own DataFusion table, `metrics_<source_id>`.
+//!
+//! Tags are stored as a canonical JSON string (sorted keys). Queries group by
+//! that string in SQL, then filter and re-group by tag value in Rust. Series
+//! cardinality per metric is small next to row counts, so the SQL pass does
+//! the heavy lifting and the Rust pass stays cheap.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use arrow::{
+    array::{
+        Array, Float64Array, Float64Builder, Int64Array, StringArray, StringBuilder,
+        StringDictionaryBuilder, TimestampMicrosecondBuilder,
+    },
+    compute::cast,
+    datatypes::{DataType, Field, Int32Type, Schema, SchemaRef, TimeUnit},
+    record_batch::RecordBatch,
+};
+use chrono::{DateTime, Utc};
+use datafusion::{
+    datasource::listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
+    execution::context::{SessionConfig, SessionContext},
+};
+use parking_lot::RwLock;
+use parquet::{
+    arrow::ArrowWriter,
+    basic::Compression,
+    file::properties::{WriterProperties, WriterVersion},
+};
+use tokio::sync::mpsc;
+use tracing::{error, info, warn};
+use ulid::Ulid;
+
+use stomatopod_core::{
+    domain::metric::{validate_metric_name, MetricPoint},
+    error::StoreError,
+    query::{
+        metrics::{
+            MetricAgg, MetricInfo, MetricPointValue, MetricSeries, MetricSeriesQuery,
+            MetricSeriesResult,
+        },
+        pageviews::TimeRange,
+    },
+};
+
+use super::{buffer::Buffer, util::ulid_to_str, wal::MetricsWal};
+
+pub type MetricBuffer = Buffer<MetricPoint>;
+
+/// Arrow schema for stored metric points. Column order must match
+/// [`points_to_record_batch`].
+pub fn metric_schema() -> SchemaRef {
+    let dict = || DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    Arc::new(Schema::new(vec![
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("name", dict(), false),
+        Field::new(
+            "timestamp",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            false,
+        ),
+        Field::new("value", DataType::Float64, false),
+        Field::new("tags", dict(), false),
+    ]))
+}
+
+#[doc(hidden)]
+pub fn points_to_record_batch(points: &[MetricPoint]) -> Result<RecordBatch> {
+    let n = points.len();
+    let mut source_b = StringBuilder::with_capacity(n, n * 26);
+    let mut name_b: StringDictionaryBuilder<Int32Type> = StringDictionaryBuilder::new();
+    let mut ts_b = TimestampMicrosecondBuilder::with_capacity(n).with_timezone("UTC");
+    let mut value_b = Float64Builder::with_capacity(n);
+    let mut tags_b: StringDictionaryBuilder<Int32Type> = StringDictionaryBuilder::new();
+    let mut buf = [0u8; 26];
+    for p in points {
+        source_b.append_value(ulid_to_str(p.source_id, &mut buf));
+        name_b.append_value(&p.name);
+        ts_b.append_value(p.timestamp.timestamp_micros());
+        value_b.append_value(p.value);
+        tags_b.append_value(p.tags_json());
+    }
+    Ok(RecordBatch::try_new(
+        metric_schema(),
+        vec![
+            Arc::new(source_b.finish()),
+            Arc::new(name_b.finish()),
+            Arc::new(ts_b.finish()),
+            Arc::new(value_b.finish()),
+            Arc::new(tags_b.finish()),
+        ],
+    )?)
+}
+
+// ---------------------------------------------------------------------------
+// Writer
+// ---------------------------------------------------------------------------
+
+pub struct MetricsWriter {
+    data_dir: PathBuf,
+    flush_rows: usize,
+    flush_interval_s: u64,
+}
+
+impl MetricsWriter {
+    pub fn new(data_dir: PathBuf, flush_rows: usize, flush_interval_s: u64) -> Self {
+        Self {
+            data_dir,
+            flush_rows,
+            flush_interval_s,
+        }
+    }
+
+    pub async fn run(
+        self,
+        mut rx: mpsc::Receiver<Vec<MetricPoint>>,
+        buffer: Arc<MetricBuffer>,
+        wal: Arc<MetricsWal>,
+        reader: Arc<MetricsReader>,
+    ) {
+        let mut interval = tokio::time::interval(Duration::from_secs(self.flush_interval_s));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_fsync = Instant::now();
+
+        loop {
+            tokio::select! {
+                Some(points) = rx.recv() => {
+                    let n = points.len();
+                    // Keep the buffer under its cap: flush before accepting.
+                    while !buffer.is_empty() && buffer.len() + n > buffer.capacity() {
+                        let before = buffer.len();
+                        self.flush(&buffer, &reader, &wal).await;
+                        if buffer.len() >= before {
+                            warn!("metric buffer did not shrink after flush; retrying");
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                    // WAL first for durability, then the buffer.
+                    if let Err(e) = wal.append(&points) {
+                        error!("metrics WAL append error: {e}");
+                    }
+                    if last_fsync.elapsed() >= wal.fsync_interval() {
+                        if let Err(e) = wal.fsync() {
+                            error!("metrics WAL fsync error: {e}");
+                        }
+                        last_fsync = Instant::now();
+                    }
+                    buffer.push_batch(points);
+                    if buffer.is_above_threshold() {
+                        self.flush(&buffer, &reader, &wal).await;
+                    }
+                }
+                _ = interval.tick() => {
+                    if !buffer.is_empty() {
+                        self.flush(&buffer, &reader, &wal).await;
+                    }
+                }
+                else => break,
+            }
+        }
+    }
+
+    async fn flush(&self, buffer: &MetricBuffer, reader: &MetricsReader, wal: &MetricsWal) {
+        let points = buffer.drain(self.flush_rows.max(1));
+        if points.is_empty() {
+            return;
+        }
+        let mut by_partition: HashMap<(Ulid, String), Vec<MetricPoint>> = HashMap::new();
+        for p in points {
+            let day = p.timestamp.format("%Y-%m-%d").to_string();
+            by_partition.entry((p.source_id, day)).or_default().push(p);
+        }
+        for ((source_id, day), mut part) in by_partition {
+            // Sort by series then time: better compression and pruning.
+            part.sort_by(|a, b| {
+                (a.name.as_str(), &a.tags, a.timestamp).cmp(&(
+                    b.name.as_str(),
+                    &b.tags,
+                    b.timestamp,
+                ))
+            });
+            let source = source_id.to_string();
+            if let Err(e) = self.write_partition(&source, &day, &part, reader).await {
+                error!("metrics Parquet write error for {source}/{day}: {e}");
+            }
+        }
+        if buffer.is_empty() {
+            if let Err(e) = wal.reclaim_sealed() {
+                error!("metrics WAL reclaim error: {e}");
+            }
+        }
+    }
+
+    async fn write_partition(
+        &self,
+        source_id: &str,
+        day: &str,
+        points: &[MetricPoint],
+        reader: &MetricsReader,
+    ) -> Result<()> {
+        // Hive-style `date=` directory so DataFusion's listing table descends.
+        let dir = self.data_dir.join(source_id).join(format!("date={day}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        let part_id = Ulid::new().to_string();
+        let tmp_path = dir.join(format!("{part_id}.tmp"));
+        let final_path = dir.join(format!("{part_id}.parquet"));
+        let batch = points_to_record_batch(points)?;
+        let props = WriterProperties::builder()
+            .set_writer_version(WriterVersion::PARQUET_2_0)
+            .set_compression(Compression::SNAPPY)
+            .set_max_row_group_size(100_000)
+            .build();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let file = std::fs::File::create(&tmp_path)?;
+            let mut writer = ArrowWriter::try_new(file, metric_schema(), Some(props))?;
+            writer.write(&batch)?;
+            writer.close()?;
+            std::fs::rename(&tmp_path, &final_path)?;
+            Ok(())
+        })
+        .await??;
+        reader.ensure_registered(source_id).await?;
+        info!(
+            "Flushed {} metric points → metrics/{source_id}/{day}/{part_id}.parquet",
+            points.len()
+        );
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------
+
+pub struct MetricsReader {
+    ctx: SessionContext,
+    data_dir: PathBuf,
+    registered: RwLock<HashSet<String>>,
+}
+
+fn table_name(source_id: &str) -> String {
+    format!("metrics_{}", source_id.replace('-', "_"))
+}
+
+/// Single-quote a SQL string literal. Names are validated before they get
+/// here; this is defence in depth.
+fn sql_str(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Aggregates for one (bucket, tag set) group, combinable across groups.
+#[derive(Debug, Clone, Copy)]
+struct Partial {
+    sum: f64,
+    count: i64,
+    min: f64,
+    max: f64,
+}
+
+impl Partial {
+    fn merge(&mut self, o: &Partial) {
+        self.sum += o.sum;
+        self.count += o.count;
+        self.min = self.min.min(o.min);
+        self.max = self.max.max(o.max);
+    }
+
+    fn value(&self, agg: MetricAgg) -> f64 {
+        match agg {
+            MetricAgg::Avg => {
+                if self.count == 0 {
+                    0.0
+                } else {
+                    self.sum / self.count as f64
+                }
+            }
+            MetricAgg::Sum => self.sum,
+            MetricAgg::Min => self.min,
+            MetricAgg::Max => self.max,
+            MetricAgg::Count => self.count as f64,
+        }
+    }
+}
+
+/// Timestamp column (any unit) → microseconds since the epoch.
+fn ts_micros(col: &dyn Array) -> Result<Int64Array, StoreError> {
+    let micros = match col.data_type() {
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            cast(col, &DataType::Int64).map_err(StoreError::query)?
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            let ns = cast(col, &DataType::Int64).map_err(StoreError::query)?;
+            let ns = ns.as_any().downcast_ref::<Int64Array>().unwrap();
+            Arc::new(ns.unary::<_, arrow::datatypes::Int64Type>(|v| v / 1_000))
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            let ms = cast(col, &DataType::Int64).map_err(StoreError::query)?;
+            let ms = ms.as_any().downcast_ref::<Int64Array>().unwrap();
+            Arc::new(ms.unary::<_, arrow::datatypes::Int64Type>(|v| v * 1_000))
+        }
+        other => {
+            return Err(StoreError::query(format!(
+                "unexpected timestamp type {other:?}"
+            )))
+        }
+    };
+    Ok(micros
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .expect("cast to Int64")
+        .clone())
+}
+
+fn string_col(batch: &RecordBatch, name: &str) -> Result<StringArray, StoreError> {
+    let col = batch
+        .column_by_name(name)
+        .ok_or_else(|| StoreError::query(format!("missing column {name}")))?;
+    let s = cast(col, &DataType::Utf8).map_err(StoreError::query)?;
+    Ok(s.as_any().downcast_ref::<StringArray>().unwrap().clone())
+}
+
+fn f64_col(batch: &RecordBatch, name: &str) -> Result<Float64Array, StoreError> {
+    let col = batch
+        .column_by_name(name)
+        .ok_or_else(|| StoreError::query(format!("missing column {name}")))?;
+    let f = cast(col, &DataType::Float64).map_err(StoreError::query)?;
+    Ok(f.as_any().downcast_ref::<Float64Array>().unwrap().clone())
+}
+
+fn i64_col(batch: &RecordBatch, name: &str) -> Result<Int64Array, StoreError> {
+    let col = batch
+        .column_by_name(name)
+        .ok_or_else(|| StoreError::query(format!("missing column {name}")))?;
+    let i = cast(col, &DataType::Int64).map_err(StoreError::query)?;
+    Ok(i.as_any().downcast_ref::<Int64Array>().unwrap().clone())
+}
+
+fn from_micros(us: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(us).unwrap_or_default()
+}
+
+impl MetricsReader {
+    pub async fn new(data_dir: PathBuf) -> Result<Self> {
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(2));
+        let reader = Self {
+            ctx,
+            data_dir: data_dir.clone(),
+            registered: RwLock::new(HashSet::new()),
+        };
+        if data_dir.exists() {
+            let mut entries = tokio::fs::read_dir(&data_dir).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                if entry.file_type().await?.is_dir() {
+                    let id = entry.file_name().to_string_lossy().to_string();
+                    if let Err(e) = reader.register(&id).await {
+                        warn!("Could not register metrics for source {id}: {e}");
+                    }
+                }
+            }
+        }
+        Ok(reader)
+    }
+
+    pub async fn ensure_registered(&self, source_id: &str) -> Result<()> {
+        if self.registered.read().contains(source_id) {
+            return Ok(());
+        }
+        self.register(source_id).await
+    }
+
+    async fn available(&self, source_id: &str) -> Result<bool, StoreError> {
+        self.ensure_registered(source_id)
+            .await
+            .map_err(StoreError::db)?;
+        Ok(self.registered.read().contains(source_id))
+    }
+
+    async fn has_parquet(dir: &std::path::Path) -> Result<bool> {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            let Ok(mut entries) = tokio::fs::read_dir(&cur).await else {
+                continue;
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                let ft = entry.file_type().await?;
+                if ft.is_dir() {
+                    stack.push(entry.path());
+                } else if entry.path().extension().and_then(|e| e.to_str()) == Some("parquet") {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    async fn register(&self, source_id: &str) -> Result<()> {
+        let dir = self.data_dir.join(source_id);
+        if !dir.exists() || !Self::has_parquet(&dir).await? {
+            return Ok(());
+        }
+        let dir = dir.canonicalize()?;
+        let url = ListingTableUrl::parse(format!("file://{}/", dir.to_string_lossy()))?;
+        let format =
+            Arc::new(datafusion::datasource::file_format::parquet::ParquetFormat::default());
+        let options = ListingOptions::new(format)
+            .with_file_extension(".parquet")
+            .with_collect_stat(true);
+        // Fixed schema (no inference) so every partition reads the same way.
+        let config = ListingTableConfig::new(url)
+            .with_listing_options(options)
+            .with_schema(metric_schema());
+        let table = ListingTable::try_new(config)?;
+        self.ctx
+            .register_table(table_name(source_id), Arc::new(table))?;
+        self.registered.write().insert(source_id.to_string());
+        info!("Registered DataFusion table: {}", table_name(source_id));
+        Ok(())
+    }
+
+    async fn reregister(&self, source_id: &str) -> Result<()> {
+        let _ = self.ctx.deregister_table(table_name(source_id));
+        self.registered.write().remove(source_id);
+        self.register(source_id).await
+    }
+
+    async fn sql(&self, sql: &str) -> Result<Vec<RecordBatch>, StoreError> {
+        let df = self.ctx.sql(sql).await.map_err(StoreError::query)?;
+        df.collect().await.map_err(StoreError::query)
+    }
+
+    pub async fn query_series(
+        &self,
+        q: &MetricSeriesQuery,
+    ) -> Result<MetricSeriesResult, StoreError> {
+        validate_metric_name(&q.name).map_err(|e| StoreError::query(e.to_string()))?;
+        let bucket_secs = q.bucket_secs.max(1);
+        let mut result = MetricSeriesResult {
+            name: q.name.clone(),
+            agg: q.agg,
+            bucket_secs,
+            series: Vec::new(),
+        };
+        let source = q.source_id.to_string();
+        if !self.available(&source).await? {
+            return Ok(result);
+        }
+        let sql = format!(
+            r#"
+            SELECT
+                date_bin(INTERVAL '{bucket_secs} seconds', "timestamp", TIMESTAMP '1970-01-01T00:00:00Z') AS bucket,
+                CAST(tags AS VARCHAR) AS tags,
+                SUM(value) AS s,
+                CAST(COUNT(value) AS BIGINT) AS c,
+                MIN(value) AS mn,
+                MAX(value) AS mx
+            FROM {table}
+            WHERE CAST(name AS VARCHAR) = {name}
+              AND "timestamp" >= to_timestamp_micros({start})
+              AND "timestamp" <= to_timestamp_micros({end})
+            GROUP BY 1, 2
+            "#,
+            table = table_name(&source),
+            name = sql_str(&q.name),
+            start = q.range.start.timestamp_micros(),
+            end = q.range.end.timestamp_micros(),
+        );
+        let batches = self.sql(&sql).await?;
+
+        // group value → bucket → partial
+        let mut groups: BTreeMap<Option<String>, BTreeMap<i64, Partial>> = BTreeMap::new();
+        let mut tag_cache: HashMap<String, Option<BTreeMap<String, String>>> = HashMap::new();
+        for batch in &batches {
+            let buckets = ts_micros(batch.column_by_name("bucket").unwrap().as_ref())?;
+            let tags = string_col(batch, "tags")?;
+            let sums = f64_col(batch, "s")?;
+            let counts = i64_col(batch, "c")?;
+            let mins = f64_col(batch, "mn")?;
+            let maxs = f64_col(batch, "mx")?;
+            for i in 0..batch.num_rows() {
+                let raw = tags.value(i);
+                let parsed = tag_cache
+                    .entry(raw.to_string())
+                    .or_insert_with(|| serde_json::from_str(raw).ok());
+                let Some(tagmap) = parsed else { continue };
+                if !q
+                    .tag_filters
+                    .iter()
+                    .all(|f| tagmap.get(&f.key) == Some(&f.value))
+                {
+                    continue;
+                }
+                let group = q.group_by.as_ref().and_then(|k| tagmap.get(k).cloned());
+                let part = Partial {
+                    sum: sums.value(i),
+                    count: counts.value(i),
+                    min: mins.value(i),
+                    max: maxs.value(i),
+                };
+                groups
+                    .entry(group)
+                    .or_default()
+                    .entry(buckets.value(i))
+                    .and_modify(|p| p.merge(&part))
+                    .or_insert(part);
+            }
+        }
+        result.series = groups
+            .into_iter()
+            .map(|(group, buckets)| MetricSeries {
+                group,
+                points: buckets
+                    .into_iter()
+                    .map(|(us, p)| MetricPointValue {
+                        ts: from_micros(us),
+                        value: p.value(q.agg),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(result)
+    }
+
+    pub async fn list(
+        &self,
+        source_id: Ulid,
+        range: &TimeRange,
+    ) -> Result<Vec<MetricInfo>, StoreError> {
+        let source = source_id.to_string();
+        if !self.available(&source).await? {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            r#"
+            SELECT
+                CAST(name AS VARCHAR) AS name,
+                CAST(tags AS VARCHAR) AS tags,
+                CAST(COUNT(*) AS BIGINT) AS c,
+                MIN("timestamp") AS first_seen,
+                MAX("timestamp") AS last_seen
+            FROM {table}
+            WHERE "timestamp" >= to_timestamp_micros({start})
+              AND "timestamp" <= to_timestamp_micros({end})
+            GROUP BY 1, 2
+            "#,
+            table = table_name(&source),
+            start = range.start.timestamp_micros(),
+            end = range.end.timestamp_micros(),
+        );
+        let batches = self.sql(&sql).await?;
+        struct Acc {
+            points: u64,
+            first: i64,
+            last: i64,
+            keys: BTreeSet<String>,
+        }
+        let mut by_name: BTreeMap<String, Acc> = BTreeMap::new();
+        for batch in &batches {
+            let names = string_col(batch, "name")?;
+            let tags = string_col(batch, "tags")?;
+            let counts = i64_col(batch, "c")?;
+            let firsts = ts_micros(batch.column_by_name("first_seen").unwrap().as_ref())?;
+            let lasts = ts_micros(batch.column_by_name("last_seen").unwrap().as_ref())?;
+            for i in 0..batch.num_rows() {
+                let acc = by_name.entry(names.value(i).to_string()).or_insert(Acc {
+                    points: 0,
+                    first: i64::MAX,
+                    last: i64::MIN,
+                    keys: BTreeSet::new(),
+                });
+                acc.points += counts.value(i) as u64;
+                acc.first = acc.first.min(firsts.value(i));
+                acc.last = acc.last.max(lasts.value(i));
+                if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(tags.value(i)) {
+                    acc.keys.extend(map.into_keys());
+                }
+            }
+        }
+        Ok(by_name
+            .into_iter()
+            .map(|(name, a)| MetricInfo {
+                name,
+                points: a.points,
+                first_seen: from_micros(a.first),
+                last_seen: from_micros(a.last),
+                tag_keys: a.keys.into_iter().collect(),
+            })
+            .collect())
+    }
+
+    /// Drop `date=` partitions strictly older than `cutoff`.
+    pub async fn prune_before(&self, cutoff: DateTime<Utc>) -> Result<u64, StoreError> {
+        let cutoff_day = cutoff.date_naive();
+        if !self.data_dir.exists() {
+            return Ok(0);
+        }
+        let mut removed = 0u64;
+        let mut touched = Vec::new();
+        let mut sources = tokio::fs::read_dir(&self.data_dir)
+            .await
+            .map_err(StoreError::db)?;
+        while let Some(src) = sources.next_entry().await.map_err(StoreError::db)? {
+            if !src.file_type().await.map_err(StoreError::db)?.is_dir() {
+                continue;
+            }
+            let mut parts = tokio::fs::read_dir(src.path())
+                .await
+                .map_err(StoreError::db)?;
+            let mut hit = false;
+            while let Some(part) = parts.next_entry().await.map_err(StoreError::db)? {
+                let name = part.file_name().to_string_lossy().to_string();
+                let Some(day) = name
+                    .strip_prefix("date=")
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                else {
+                    continue;
+                };
+                if day < cutoff_day {
+                    tokio::fs::remove_dir_all(part.path())
+                        .await
+                        .map_err(StoreError::db)?;
+                    removed += 1;
+                    hit = true;
+                }
+            }
+            if hit {
+                touched.push(src.file_name().to_string_lossy().to_string());
+            }
+        }
+        for id in touched {
+            if let Err(e) = self.reregister(&id).await {
+                warn!(source_id = %id, error = %e, "metrics re-register after prune failed");
+            }
+        }
+        Ok(removed)
+    }
+}

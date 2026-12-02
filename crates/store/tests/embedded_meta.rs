@@ -28,6 +28,7 @@ fn make_org() -> Organization {
 
 fn make_site(org_id: Ulid) -> Site {
     Site {
+        kind: stomatopod_core::domain::site::SourceKind::Web,
         id: Ulid::new(),
         org_id,
         domain: format!("{}.example.com", Ulid::new()),

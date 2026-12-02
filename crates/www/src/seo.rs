@@ -57,7 +57,7 @@ impl PageMeta {
 pub const HOME: PageMeta = PageMeta {
     path: "/",
     title: "Self-hosted cookieless analytics in one Docker binary - Stomatopod",
-    description: "MIT open source, self-hosted, cookieless privacy analytics. One binary, Docker on a small VPS. A Plausible self-hosted and Umami alternative you run yourself.",
+    description: "AGPL-3.0 open source, self-hosted, cookieless privacy analytics. One binary, Docker on a small VPS. A Plausible self-hosted and Umami alternative you run yourself.",
 };
 
 pub const FEATURES: PageMeta = PageMeta {
@@ -67,11 +67,11 @@ pub const FEATURES: PageMeta = PageMeta {
 };
 
 /// Compare: name the open-source / Plausible–Umami cluster without dropping
-/// the operator framing (single binary, embedded storage, cookieless, MIT).
+/// the operator framing (single binary, embedded storage, cookieless, AGPL-3.0).
 pub const COMPARE: PageMeta = PageMeta {
     path: "/compare/",
     title: "Open source Plausible/Umami alternative on a small VPS - Stomatopod",
-    description: "MIT open source self-hosted analytics compared to Plausible CE, Umami, and GoatCounter. Cookieless, single binary, embedded storage on a small VPS.",
+    description: "AGPL-3.0 open source self-hosted analytics compared to Plausible CE, Umami, and GoatCounter. Cookieless, single binary, embedded storage on a small VPS.",
 };
 
 pub const GET_STARTED: PageMeta = PageMeta {

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use ulid::Ulid;
 
-use stomatopod_core::domain::site::Site;
+use stomatopod_core::domain::site::{Site, SourceKind};
 
 use crate::{middleware::auth::Principal, state::AppState};
 
@@ -18,10 +18,17 @@ fn default_tz() -> String {
 }
 
 /// Build a new `Site` domain object, shared by the site-creation API.
-fn build_site(org_id: Ulid, domain: String, name: String, timezone: String) -> Site {
+fn build_site(
+    org_id: Ulid,
+    kind: SourceKind,
+    domain: String,
+    name: String,
+    timezone: String,
+) -> Site {
     Site {
         id: Ulid::new(),
         org_id,
+        kind,
         domain,
         name,
         timezone,
@@ -37,6 +44,7 @@ fn site_json(site: &Site) -> serde_json::Value {
     serde_json::json!({
         "id": site.id.to_string(),
         "org_id": site.org_id.to_string(),
+        "kind": site.kind.as_str(),
         "domain": site.domain,
         "name": site.name,
         "timezone": site.timezone,
@@ -72,6 +80,11 @@ fn forbidden() -> Response {
 
 #[derive(Deserialize)]
 pub struct CreateSiteBody {
+    /// Source kind: `web` (default), `http`, `otlp` or `file`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Required for `web` sources; optional otherwise.
+    #[serde(default)]
     pub domain: String,
     pub name: String,
     #[serde(default = "default_tz")]
@@ -88,16 +101,26 @@ pub async fn create_site_api(
     if !principal.is_dashboard() {
         return forbidden();
     }
+    let kind = match body.kind.as_deref() {
+        None => SourceKind::Web,
+        Some(k) => match SourceKind::parse(k) {
+            Some(k) => k,
+            None => return bad_request("kind must be one of web, http, otlp, file"),
+        },
+    };
     let domain = body.domain.trim().to_string();
     let name = body.name.trim().to_string();
-    if domain.is_empty() || name.is_empty() {
-        return bad_request("domain and name are required");
+    if name.is_empty() {
+        return bad_request("name is required");
+    }
+    if kind == SourceKind::Web && domain.is_empty() {
+        return bad_request("domain is required for web sources");
     }
     let orgs = state.meta.list_orgs().await.unwrap_or_default();
     let Some(org) = orgs.first() else {
         return bad_request("no organization found");
     };
-    let site = build_site(org.id, domain, name, body.timezone);
+    let site = build_site(org.id, kind, domain, name, body.timezone);
     // create_site also inserts the three starter analytics_alerts rows.
     match state.meta.create_site(&site).await {
         Ok(_) => (StatusCode::CREATED, Json(site_json(&site))).into_response(),

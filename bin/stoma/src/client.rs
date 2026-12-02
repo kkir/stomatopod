@@ -76,6 +76,50 @@ impl ApiClient {
         Ok(resp.json().await?)
     }
 
+    /// GET with query-string pairs (repeat a key to send it more than once).
+    pub async fn get_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let mut req = self.client.get(&url).query(query);
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("API error {}: {}", resp.status(), resp.text().await?);
+        }
+        Ok(resp.json().await?)
+    }
+
+    /// POST a raw body with an explicit bearer (ingest keys differ from the
+    /// read credential this client otherwise uses).
+    pub async fn post_raw(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        bearer: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<serde_json::Value> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .client
+            .post(&url)
+            .query(query)
+            .bearer_auth(bearer)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(body)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("API error {}: {}", resp.status(), resp.text().await?);
+        }
+        Ok(resp.json().await?)
+    }
+
     /// DELETE a resource; succeeds on any 2xx (the API returns 204 No Content).
     pub async fn delete(&self, path: &str) -> Result<()> {
         let url = format!("{}{}", self.base_url, path);

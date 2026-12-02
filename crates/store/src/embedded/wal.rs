@@ -1,4 +1,5 @@
 use std::{
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -6,34 +7,73 @@ use std::{
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use stomatopod_core::domain::event::Event;
+use serde::{de::DeserializeOwned, Serialize};
+use stomatopod_core::domain::{event::Event, metric::MetricPoint};
 use tracing::info;
 
 use super::{
-    buffer::EventBuffer,
+    buffer::Buffer,
     wal_common::{append_batch, open_segment, replay_all, rotate_locked, WalInner},
 };
 
 const MAGIC: &[u8; 4] = b"WAL!";
 const PREFIX: &str = "wal";
+const METRICS_MAGIC: &[u8; 4] = b"MWL!";
+const METRICS_PREFIX: &str = "mwal";
 
-pub struct Wal {
+/// Write-ahead log for one record stream. Each stream lives in its own
+/// directory with its own magic header, so replay never mixes types.
+pub struct Wal<T = Event> {
     dir: PathBuf,
+    prefix: &'static str,
+    magic: &'static [u8; 4],
+    label: &'static str,
     fsync_interval: Duration,
     inner: Mutex<WalInner>,
     /// Paths of segments rotated away from the active writer. Deleted by
     /// [`Self::reclaim_sealed`] after a successful Parquet flush.
     sealed: Mutex<Vec<PathBuf>>,
+    _records: PhantomData<fn(T)>,
 }
 
-impl Wal {
+pub type MetricsWal = Wal<MetricPoint>;
+
+impl Wal<Event> {
     pub fn open(dir: &Path, fsync_interval_ms: u64) -> Result<Arc<Self>> {
-        let (dir, inner) = open_segment(dir, PREFIX, MAGIC)?;
+        Self::open_stream(dir, fsync_interval_ms, PREFIX, MAGIC, "events")
+    }
+}
+
+impl Wal<MetricPoint> {
+    pub fn open_metrics(dir: &Path, fsync_interval_ms: u64) -> Result<Arc<Self>> {
+        Self::open_stream(
+            dir,
+            fsync_interval_ms,
+            METRICS_PREFIX,
+            METRICS_MAGIC,
+            "metric points",
+        )
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> Wal<T> {
+    fn open_stream(
+        dir: &Path,
+        fsync_interval_ms: u64,
+        prefix: &'static str,
+        magic: &'static [u8; 4],
+        label: &'static str,
+    ) -> Result<Arc<Self>> {
+        let (dir, inner) = open_segment(dir, prefix, magic)?;
         Ok(Arc::new(Self {
             dir,
+            prefix,
+            magic,
+            label,
             fsync_interval: Duration::from_millis(fsync_interval_ms),
             inner,
             sealed: Mutex::new(Vec::new()),
+            _records: PhantomData,
         }))
     }
 
@@ -41,10 +81,11 @@ impl Wal {
         self.fsync_interval
     }
 
-    /// Append a batch of events to the WAL. Called by the flush worker,
+    /// Append a batch of records to the WAL. Called by the flush worker,
     /// not the hot ingest path (which writes to the in-memory buffer first).
-    pub fn append(&self, events: &[Event]) -> Result<()> {
-        if let Some(path) = append_batch(&self.inner, &self.dir, PREFIX, MAGIC, events)? {
+    pub fn append(&self, records: &[T]) -> Result<()> {
+        if let Some(path) = append_batch(&self.inner, &self.dir, self.prefix, self.magic, records)?
+        {
             self.sealed.lock().push(path);
         }
         Ok(())
@@ -57,11 +98,11 @@ impl Wal {
         Ok(())
     }
 
-    /// Replay all WAL files on startup, loading events into the buffer.
-    pub fn replay(&self, buffer: &EventBuffer) -> Result<()> {
+    /// Replay all WAL files on startup, loading records into the buffer.
+    pub fn replay(&self, buffer: &Buffer<T>) -> Result<()> {
         let active = self.inner.lock().path.clone();
-        let total = replay_all(&self.dir, MAGIC, buffer, &active, "events")?;
-        info!("WAL replay complete: {total} total events");
+        let total = replay_all(&self.dir, self.magic, buffer, &active, self.label)?;
+        info!("WAL replay complete: {total} total {}", self.label);
         Ok(())
     }
 
@@ -79,7 +120,7 @@ impl Wal {
 
         // Buffer is empty: rotate the active segment and drop the old one.
         let mut guard = self.inner.lock();
-        let old_active = rotate_locked(&mut guard, &self.dir, PREFIX, MAGIC)?;
+        let old_active = rotate_locked(&mut guard, &self.dir, self.prefix, self.magic)?;
         drop(guard);
         if old_active.exists() {
             std::fs::remove_file(&old_active)?;

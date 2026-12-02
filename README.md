@@ -4,7 +4,7 @@
   <img src="crates/www/assets/mascot.png" alt="Stomatopod mascot - a teal and purple mantis shrimp" width="180" />
 </p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-stoma.top-0d9488)](https://stoma.top)
 
 **Privacy-friendly, cookieless web analytics you run yourself.**
@@ -13,7 +13,7 @@ One binary (plus a small wasm dashboard), embedded storage on a local volume,
 no external database. Docker Compose, a dashboard, a JSON API, and a CLI -
 built for a small VPS or the same machine as the product you measure.
 
-**One org, many sites, you own the box.** MIT licensed.
+**One org, many sites, you own the box.** AGPL-3.0 licensed.
 
 [Website](https://stoma.top) · [Compare](https://stoma.top/compare) · [Deploy guide](./DEPLOY.md) · [Benchmarks](./BENCHMARKS.md)
 
@@ -75,7 +75,7 @@ and feature sets move - verify current docs for peers.
 | Process model | **Single binary** | App + DB | App + DB | Single binary |
 | Footprint class | ~40 MiB idle (sample) | Heavier stack | App + DB | Very light |
 | Multi-site | Yes (one owner) | Yes | Yes | Yes |
-| License | MIT | AGPL | MIT | EUPL / fair use |
+| License | AGPL-3.0 | AGPL | MIT | EUPL / fair use |
 | API + CLI | REST, OpenAPI, `stoma` | API | API | API |
 
 Stomatopod sits in the **Plausible/Umami-class** category with an **appliance**
@@ -114,6 +114,31 @@ After the appliance is up, humans and automation can use the same JSON API.
 ```bash
 # example once you have a read API key from the dashboard
 stoma --base-url https://analytics.example.com --token rk_… pageviews --site example.com
+```
+
+### Sending events and metrics
+
+Besides the browser tracker, any source (a backend, a script, a device
+gateway) can send data with a source **ingest key** (`sk_live_…`). Create a
+non-web source with `POST /api/v1/sources` and `{"name": "...", "kind": "http"}`
+(kinds: `web`, `http`, `otlp`, `file`).
+
+```bash
+# Metric points: name, value, optional timestamp (epoch s/ms/us or RFC 3339) and tags
+curl -X POST https://analytics.example.com/api/v1/metrics \
+  -H "Authorization: Bearer $INGEST_KEY" -H 'Content-Type: application/json' \
+  -d '[{"name":"cpu.usage","value":0.42,"tags":{"host":"web-1"}}]'
+
+# Events in batches of up to 1,000
+curl -X POST https://analytics.example.com/api/v1/events \
+  -H "Authorization: Bearer $INGEST_KEY" -H 'Content-Type: application/json' \
+  -d '[{"name":"signup","properties":{"plan":"pro"}}]'
+
+# Files: CSV (long `timestamp,name,value[,tags]` or wide `timestamp,<metric>,...`) or NDJSON
+STOMATOPOD_INGEST_KEY=$INGEST_KEY stoma import metrics pump-7.csv --tag device:pump-7
+
+# Read a metric back: 5-minute averages per host over the last day
+stoma metrics series --site <source-id> --name cpu.usage --range 24h --bucket 5m --group-by host
 ```
 
 ## Production checklist
@@ -221,4 +246,8 @@ See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`SECURITY.md`](./SECURITY.md).
 
 ## License
 
-[MIT](./LICENSE) - Copyright (c) 2026 Kirill Kayer.
+[AGPL-3.0-only](./LICENSE) - Copyright (c) 2026 Kirill Kayer.
+
+Stomatopod is open core: this repository is AGPL-3.0. Commercial features
+(SSO, fine-grained roles, audit log, scale-out) ship separately under a
+commercial license.

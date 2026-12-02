@@ -8,6 +8,7 @@
 
 mod alerts;
 mod client;
+mod data;
 mod query;
 mod req;
 mod sites;
@@ -51,6 +52,16 @@ enum Commands {
         #[command(subcommand)]
         cmd: sites::SitesCommand,
     },
+    /// Read metric time series.
+    Metrics {
+        #[command(subcommand)]
+        cmd: data::MetricsCommand,
+    },
+    /// Load CSV or NDJSON files of metrics or events (needs an ingest key).
+    Import {
+        #[command(subcommand)]
+        cmd: data::ImportCommand,
+    },
     /// Manage analytics alerts.
     Alerts {
         #[command(subcommand)]
@@ -74,6 +85,8 @@ async fn main() -> anyhow::Result<()> {
         Commands::Query { cmd, human } => query::run(cmd, &client, *human).await,
         Commands::Sites { cmd } => sites::run(cmd, &client).await,
         Commands::Alerts { cmd } => alerts::run(cmd, &client).await,
+        Commands::Metrics { cmd } => data::run_metrics(cmd, &client).await,
+        Commands::Import { cmd } => data::run_import(cmd, &client).await,
         Commands::Describe => {
             println!("{}", serde_json::to_string_pretty(&describe())?);
             Ok(())
@@ -104,6 +117,44 @@ fn describe() -> serde_json::Value {
         },
         "commands": [
             { "name": "sites", "description": "List sites visible to the credential.", "args": [] },
+            {
+                "name": "metrics list",
+                "description": "Metric names seen for a source, with point counts and tag keys.",
+                "args": [ { "name": "--site", "required": true }, { "name": "--range", "default": "30d" } ]
+            },
+            {
+                "name": "metrics series",
+                "description": "Bucketed time series for one metric.",
+                "args": [
+                    { "name": "--site", "required": true },
+                    { "name": "--name", "required": true },
+                    { "name": "--range", "default": "24h", "note": "1h, 6h, 24h, 7d, 30d, ..." },
+                    { "name": "--from", "required": false, "note": "RFC 3339, epoch or YYYY-MM-DD; with --to overrides --range." },
+                    { "name": "--to", "required": false },
+                    { "name": "--bucket", "required": false, "note": "60, 30s, 5m, 1h, 1d; default auto." },
+                    { "name": "--agg", "default": "avg", "note": "avg, sum, min, max, count." },
+                    { "name": "--group-by", "required": false, "note": "Tag key; one series per value." },
+                    { "name": "--tag", "required": false, "note": "Repeatable key:value filter." }
+                ]
+            },
+            {
+                "name": "import metrics",
+                "description": "Upload a CSV (long: timestamp,name,value[,tags] or wide: timestamp,<metric>...) or NDJSON file of metric points.",
+                "args": [
+                    { "name": "FILE", "required": true },
+                    { "name": "--format", "required": false, "note": "csv or ndjson; default from extension." },
+                    { "name": "--tag", "required": false, "note": "Repeatable key:value added to every point." },
+                    { "name": "--ingest-key", "required": true, "env": "STOMATOPOD_INGEST_KEY" }
+                ]
+            },
+            {
+                "name": "import events",
+                "description": "Upload an NDJSON file of events ({name, properties, timestamp, session_id}).",
+                "args": [
+                    { "name": "FILE", "required": true },
+                    { "name": "--ingest-key", "required": true, "env": "STOMATOPOD_INGEST_KEY" }
+                ]
+            },
             {
                 "name": "query pageviews",
                 "description": "Pageview/session timeseries.",

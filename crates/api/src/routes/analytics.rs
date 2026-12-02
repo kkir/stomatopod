@@ -87,7 +87,7 @@ fn forbidden() -> Response {
 /// are confined to their org (and, if site-bound, that single site); session
 /// and user principals are unrestricted (matching pre-existing behavior).
 #[allow(clippy::result_large_err)]
-async fn resolve_authorized_site(
+pub(crate) async fn resolve_authorized_site(
     state: &AppState,
     principal: &Principal,
     site: &str,
@@ -214,6 +214,8 @@ fn default_range() -> String {
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct SiteListItem {
     pub id: String,
+    /// Source kind: web, http, otlp or file.
+    pub kind: String,
     pub domain: String,
     pub name: String,
     /// IANA timezone (stored on the site; digests currently run in UTC).
@@ -317,6 +319,7 @@ pub async fn list_sites(
         .into_iter()
         .map(|s| SiteListItem {
             id: s.id.to_string(),
+            kind: s.kind.as_str().to_string(),
             domain: s.domain,
             name: s.name,
             timezone: s.timezone,

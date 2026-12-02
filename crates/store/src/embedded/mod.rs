@@ -1,6 +1,7 @@
 pub mod arrow_schema;
 pub mod buffer;
 pub mod meta;
+pub mod metrics;
 pub mod persistence;
 pub mod reader;
 pub mod util;
@@ -17,25 +18,33 @@ use ulid::Ulid;
 
 use stomatopod_core::{
     config::EmbeddedConfig,
-    domain::event::Event,
+    domain::{event::Event, metric::MetricPoint},
     error::StoreError,
     query::{
         analytics::{EntryPages, ExitPages, RawEventRow, SessionRow, TopSparklines},
         events::EventQuery,
         funnel::{FunnelQuery, FunnelResult},
+        metrics::{MetricInfo, MetricSeriesQuery, MetricSeriesResult},
         pageviews::{Filter, PageviewsQuery, PageviewsResult, TimeRange, TopList, TopListField},
     },
     traits::{MetaStore, StorageBackend},
 };
 
 use self::{
-    buffer::EventBuffer, meta::SqliteMeta, reader::EmbeddedReader, wal::Wal, writer::ParquetWriter,
+    buffer::EventBuffer,
+    meta::SqliteMeta,
+    metrics::{MetricBuffer, MetricsReader, MetricsWriter},
+    reader::EmbeddedReader,
+    wal::{MetricsWal, Wal},
+    writer::ParquetWriter,
 };
 
 pub struct EmbeddedBackend {
     pub meta: Arc<SqliteMeta>,
     pub reader: Arc<EmbeddedReader>,
+    pub metrics: Arc<MetricsReader>,
     tx: mpsc::Sender<Vec<Event>>,
+    metrics_tx: mpsc::Sender<Vec<MetricPoint>>,
 }
 
 impl EmbeddedBackend {
@@ -68,7 +77,29 @@ impl EmbeddedBackend {
         );
         tokio::spawn(flush_writer.run(rx, buffer.clone(), wal.clone(), reader.clone()));
 
-        Ok(Self { meta, reader, tx })
+        // Metric points: separate WAL, buffer and Parquet tree.
+        let metrics_dir = data_dir.join("metrics");
+        tokio::fs::create_dir_all(&metrics_dir).await?;
+        let metrics_wal =
+            MetricsWal::open_metrics(&data_dir.join("wal-metrics"), cfg.wal_fsync_interval_ms)?;
+        let metrics_buffer = Arc::new(MetricBuffer::new(cfg.parquet_flush_rows.max(1_000) * 4));
+        metrics_wal.replay(&metrics_buffer)?;
+        let metrics = Arc::new(MetricsReader::new(metrics_dir.clone()).await?);
+        let (metrics_tx, metrics_rx) = mpsc::channel::<Vec<MetricPoint>>(256);
+        let metrics_writer = MetricsWriter::new(
+            metrics_dir,
+            cfg.parquet_flush_rows.max(1_000),
+            cfg.parquet_flush_interval_s,
+        );
+        tokio::spawn(metrics_writer.run(metrics_rx, metrics_buffer, metrics_wal, metrics.clone()));
+
+        Ok(Self {
+            meta,
+            reader,
+            metrics,
+            tx,
+            metrics_tx,
+        })
     }
 }
 
@@ -79,6 +110,31 @@ impl StorageBackend for EmbeddedBackend {
             .send(events)
             .await
             .map_err(|_| StoreError::Unavailable("ingest channel closed".into()))
+    }
+
+    async fn ingest_metrics(&self, points: Vec<MetricPoint>) -> Result<(), StoreError> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        self.metrics_tx
+            .send(points)
+            .await
+            .map_err(|_| StoreError::Unavailable("metrics ingest channel closed".into()))
+    }
+
+    async fn query_metric_series(
+        &self,
+        q: &MetricSeriesQuery,
+    ) -> Result<MetricSeriesResult, StoreError> {
+        self.metrics.query_series(q).await
+    }
+
+    async fn list_metrics(
+        &self,
+        source_id: Ulid,
+        range: &TimeRange,
+    ) -> Result<Vec<MetricInfo>, StoreError> {
+        self.metrics.list(source_id, range).await
     }
 
     async fn query_pageviews(&self, q: &PageviewsQuery) -> Result<PageviewsResult, StoreError> {
@@ -165,7 +221,9 @@ impl StorageBackend for EmbeddedBackend {
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, StoreError> {
-        self.reader.prune_before(cutoff).await
+        let events = self.reader.prune_before(cutoff).await?;
+        let metrics = self.metrics.prune_before(cutoff).await?;
+        Ok(events + metrics)
     }
 }
 
