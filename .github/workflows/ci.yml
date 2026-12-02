@@ -115,7 +115,9 @@ jobs:
 
   e2e:
     name: E2E Smoke Tests
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which the pinned Playwright
+    # release cannot install browsers for. Bump together with Playwright.
+    runs-on: ubuntu-24.04
     # Clippy is the cheap fast-fail gate; the e2e build (wasm + server) is the
     # long pole, so run it in parallel with `test` rather than waiting on it.
     needs: [check]
