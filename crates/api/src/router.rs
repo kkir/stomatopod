@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::{
+    extract::DefaultBodyLimit,
     middleware,
     routing::{get, post},
     Router,
@@ -10,9 +11,12 @@ use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use crate::{
     middleware::{auth::require_api_auth, cors::ingest_cors, security_headers::security_headers},
     openapi,
-    routes::{analytics, api, api_keys, auth, digest, insights, sites},
+    routes::{analytics, api, api_keys, auth, data, digest, insights, sites},
     state::AppState,
 };
+
+/// Largest accepted file-import body (256 MiB).
+const IMPORT_BODY_LIMIT: usize = 256 * 1024 * 1024;
 
 /// Builds the non-SPA router: the REST API, ingest, and auth. The Dioxus
 /// application itself (SSR + hydration + static assets) is merged on top of
@@ -46,7 +50,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // Server-side custom event ingest. Bearer-auth'd inline via an ingest
     // API key (handler resolves the site from the key). No CORS - calls
     // come from backends, not browsers.
-    let key_ingest_routes = Router::new().route("/api/v1/ingest", post(api::handle_key_ingest));
+    let key_ingest_routes = Router::new()
+        .route("/api/v1/ingest", post(api::handle_key_ingest))
+        .route("/api/v1/events", post(data::post_events))
+        .route("/api/v1/metrics", post(data::post_metrics))
+        .merge(
+            // File imports can be large: lift axum's 2 MB default body cap.
+            Router::new()
+                .route("/api/v1/import/metrics", post(data::import_metrics))
+                .route("/api/v1/import/events", post(data::import_events))
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        );
 
     // Analytics JSON API routes (bearer token or session auth)
     let analytics_routes = Router::new()
@@ -57,6 +71,25 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sites/{site}",
             axum::routing::patch(sites::patch_site_api),
+        )
+        // "Sources" is the general name for sites; same handlers.
+        .route(
+            "/api/v1/sources",
+            get(analytics::list_sites).post(sites::create_site_api),
+        )
+        .route(
+            "/api/v1/sources/{site}",
+            axum::routing::patch(sites::patch_site_api),
+        )
+        .route("/api/v1/sites/{site}/metrics", get(data::list_metrics))
+        .route(
+            "/api/v1/sites/{site}/metrics/{name}",
+            get(data::metric_series),
+        )
+        .route("/api/v1/sources/{site}/metrics", get(data::list_metrics))
+        .route(
+            "/api/v1/sources/{site}/metrics/{name}",
+            get(data::metric_series),
         )
         .route("/api/v1/me", get(api::me))
         .route("/api/v1/me/password", post(api::change_password))

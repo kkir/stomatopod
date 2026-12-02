@@ -37,6 +37,12 @@ use crate::routes::{
     paths(
         crate::routes::api::handle_ingest,
         crate::routes::api::handle_key_ingest,
+        crate::routes::data::post_events,
+        crate::routes::data::post_metrics,
+        crate::routes::data::import_metrics,
+        crate::routes::data::import_events,
+        crate::routes::data::list_metrics,
+        crate::routes::data::metric_series,
         crate::routes::api::me,
         crate::routes::api::change_password,
         crate::routes::api::health,
@@ -65,6 +71,7 @@ use crate::routes::{
     components(schemas(
         BrowserIngestBody,
         ServerIngestBody,
+        crate::routes::data::MetricPointBody,
         AnalyticsParams,
         EventsParams,
         CreateFunnelBody,
@@ -80,6 +87,7 @@ use crate::routes::{
     tags(
         (name = "ingest", description = "Event ingestion (browser beacon + server-side)"),
         (name = "analytics", description = "Read analytics with a read API key or session"),
+        (name = "metrics", description = "Read metric time series with a read API key or session"),
         (name = "funnels", description = "Funnel definitions and results"),
         (name = "meta", description = "Session probe and machine docs"),
     ),

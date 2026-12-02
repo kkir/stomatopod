@@ -1688,6 +1688,9 @@ async fn openapi_json_is_public_and_lists_core_paths() {
     let paths = body["paths"].as_object().expect("paths object");
     assert!(paths.contains_key("/api/v1/event"));
     assert!(paths.contains_key("/api/v1/ingest"));
+    assert!(paths.contains_key("/api/v1/metrics"));
+    assert!(paths.contains_key("/api/v1/import/metrics"));
+    assert!(paths.contains_key("/api/v1/sites/{site}/metrics/{name}"));
     assert!(paths.contains_key("/api/v1/sites"));
     assert!(paths.contains_key("/api/v1/sites/{site}/pageviews"));
     assert!(paths.contains_key("/openapi.json"));
@@ -3789,4 +3792,293 @@ async fn bootstrap_self_hosted_creates_admin_and_is_idempotent() {
     assert_eq!(meta.list_orgs().await.unwrap().len(), 1);
 
     std::env::remove_var("STOMATOPOD_ADMIN_EMAIL");
+}
+
+// ---- Sources, metrics and imports ----
+
+/// Org + source + ingest key + session token for the data API tests.
+async fn source_with_ingest_key(ctx: &TestCtx) -> (Site, String, String) {
+    let (site, token) = site_and_token(ctx).await;
+    let (key, plaintext) =
+        stomatopod_core::domain::api_key::ApiKey::new_ingest(site.org_id, site.id, "data".into());
+    ctx.backend.meta.create_api_key(&key).await.unwrap();
+    (site, plaintext, token)
+}
+
+async fn post_raw(
+    state: Arc<AppState>,
+    uri: &str,
+    key: &str,
+    content_type: &str,
+    body: impl Into<Body>,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", content_type)
+        .body(body.into())
+        .unwrap();
+    let resp = make_app(state).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = body_bytes(resp).await;
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// Poll a read URL until `ready(json)` holds (Parquet flush is async).
+async fn wait_for_json(
+    state: Arc<AppState>,
+    uri: &str,
+    token: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let mut last = serde_json::Value::Null;
+    for _ in 0..60 {
+        let (status, json) = get_json(state.clone(), uri, token).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {json}");
+        if ready(&json) {
+            return json;
+        }
+        last = json;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting on {uri}; last response: {last}");
+}
+
+#[tokio::test]
+async fn metrics_ingest_then_query_grouped_series() {
+    let ctx = setup_for_data().await;
+    let (site, key, token) = source_with_ingest_key(&ctx).await;
+    let t0 = (Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+    let t0_ms = (Utc::now() - chrono::Duration::minutes(29)).timestamp_millis();
+    let body = serde_json::json!({ "points": [
+        { "name": "cpu.usage", "value": 10.0, "timestamp": t0, "tags": { "host": "a" } },
+        { "name": "cpu.usage", "value": 30.0, "timestamp": t0_ms, "tags": { "host": "a" } },
+        { "name": "cpu.usage", "value": 50.0, "timestamp": t0, "tags": { "host": "b" } },
+    ]});
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/metrics",
+        &key,
+        "application/json",
+        body.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{json}");
+    assert_eq!(json["accepted"], 3);
+
+    let uri = format!(
+        "/api/v1/sources/{}/metrics/cpu.usage?range=24h&bucket=1d&agg=avg&group_by=host",
+        site.id
+    );
+    let json = wait_for_json(ctx.state.clone(), &uri, &token, |j| {
+        j["series"].as_array().is_some_and(|s| s.len() == 2)
+    })
+    .await;
+    assert_eq!(json["series"][0]["group"], "a");
+    assert_eq!(json["series"][0]["points"][0]["value"], 20.0);
+    assert_eq!(json["series"][1]["group"], "b");
+    assert_eq!(json["bucket_secs"], 86_400);
+
+    let (status, json) = get_json(
+        ctx.state.clone(),
+        &format!(
+            "/api/v1/sites/{}/metrics/cpu.usage?range=24h&bucket=1d&tag=host:b&agg=sum",
+            site.id
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["series"].as_array().unwrap().len(), 1);
+    assert_eq!(json["series"][0]["points"][0]["value"], 50.0);
+
+    let (status, json) = get_json(
+        ctx.state.clone(),
+        &format!("/api/v1/sites/{}/metrics", site.id),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["metrics"][0]["name"], "cpu.usage");
+    assert_eq!(json["metrics"][0]["points"], 3);
+    assert_eq!(json["metrics"][0]["tag_keys"][0], "host");
+}
+
+#[tokio::test]
+async fn metrics_ingest_validates_and_requires_ingest_key() {
+    let ctx = setup().await;
+    let (site, key, token) = source_with_ingest_key(&ctx).await;
+
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/metrics",
+        &key,
+        "application/json",
+        r#"[{"name":"ok","value":1},{"name":"bad name","value":2}]"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["row"], 1);
+
+    // A read key (or a session token) cannot ingest.
+    let (rk, read_plain) = stomatopod_core::domain::api_key::ApiKey::new_read(
+        site.org_id,
+        Some(site.id),
+        "reader".into(),
+    );
+    ctx.backend.meta.create_api_key(&rk).await.unwrap();
+    for bearer in [read_plain.as_str(), token.as_str()] {
+        let (status, _) = post_raw(
+            ctx.state.clone(),
+            "/api/v1/metrics",
+            bearer,
+            "application/json",
+            r#"[{"name":"cpu","value":1}]"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    // Bad query parameters on the read side.
+    let (status, _) = get_json(
+        ctx.state.clone(),
+        &format!("/api/v1/sites/{}/metrics/cpu?agg=median", site.id),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_json(
+        ctx.state.clone(),
+        &format!("/api/v1/sites/{}/metrics/cpu?range=30d&bucket=1s", site.id),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "too many buckets");
+}
+
+#[tokio::test]
+async fn csv_import_loads_wide_file_with_extra_tags() {
+    let ctx = setup_for_data().await;
+    let (site, key, token) = source_with_ingest_key(&ctx).await;
+    let t1 = Utc::now() - chrono::Duration::minutes(10);
+    let t2 = t1 + chrono::Duration::minutes(1);
+    let csv = format!(
+        "time,temp_c,pressure_kpa\n{},21.5,101.2\n{},,101.4\n",
+        t1.to_rfc3339(),
+        t2.timestamp()
+    );
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/import/metrics?tag=device:pump-7",
+        &key,
+        "text/csv",
+        csv,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{json}");
+    assert_eq!(json["accepted"], 3);
+
+    let uri = format!("/api/v1/sites/{}/metrics?range=1d", site.id);
+    let json = wait_for_json(ctx.state.clone(), &uri, &token, |j| {
+        j["metrics"].as_array().is_some_and(|m| m.len() == 2)
+    })
+    .await;
+    assert_eq!(json["metrics"][0]["name"], "pressure_kpa");
+    assert_eq!(json["metrics"][0]["points"], 2);
+    assert_eq!(json["metrics"][1]["tag_keys"][0], "device");
+
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/import/metrics",
+        &key,
+        "text/csv",
+        "time,temp_c\n2026-12-01T08:00:00Z,hot\n",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["row"], 2);
+}
+
+#[tokio::test]
+async fn event_batch_and_ndjson_import_accept_events() {
+    let ctx = setup().await;
+    let (_site, key, _token) = source_with_ingest_key(&ctx).await;
+
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/events",
+        &key,
+        "application/json",
+        r#"{"events":[{"name":"signup","properties":{"plan":"pro"}},{"name":"login","session_id":"u1"}]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{json}");
+    assert_eq!(json["accepted"], 2);
+
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/events",
+        &key,
+        "application/json",
+        r#"[{"name":"ok"},{"name":" "}]"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["row"], 1);
+
+    let (status, json) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/import/events",
+        &key,
+        "application/x-ndjson",
+        "{\"name\":\"a\"}\n{\"name\":\"b\",\"timestamp\":1796112000000}\n",
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{json}");
+    assert_eq!(json["accepted"], 2);
+}
+
+#[tokio::test]
+async fn sources_endpoint_creates_non_web_source() {
+    let ctx = setup().await;
+    let (_site, token) = site_and_token(&ctx).await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sources")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"name":"Pump fleet","kind":"file"}"#))
+        .unwrap();
+    let resp = make_app(ctx.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+    assert_eq!(json["kind"], "file");
+    assert_eq!(json["domain"], "");
+
+    let (status, json) = get_json(ctx.state.clone(), "/api/v1/sources", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let kinds: Vec<_> = json["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert!(kinds.contains(&"web".to_string()) && kinds.contains(&"file".to_string()));
+
+    // Web sources still need a domain; unknown kinds are rejected.
+    for body in [r#"{"name":"x"}"#, r#"{"name":"x","kind":"ftp"}"#] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/sources")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = make_app(ctx.state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
 }

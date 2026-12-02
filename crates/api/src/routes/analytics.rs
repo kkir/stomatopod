@@ -87,7 +87,7 @@ fn forbidden() -> Response {
 /// are confined to their org (and, if site-bound, that single site); session
 /// and user principals are unrestricted (matching pre-existing behavior).
 #[allow(clippy::result_large_err)]
-async fn resolve_authorized_site(
+pub(crate) async fn resolve_authorized_site(
     state: &AppState,
     principal: &Principal,
     site: &str,

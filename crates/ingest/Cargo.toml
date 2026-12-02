@@ -21,6 +21,7 @@ tracing = { workspace = true }
 anyhow = { workspace = true }
 ulid = { workspace = true }
 dashmap = "6"
+csv = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
