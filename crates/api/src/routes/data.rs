@@ -71,6 +71,7 @@ fn accepted(n: usize) -> Response {
 }
 
 /// Resolve the source bound to an ingest key in the `Authorization` header.
+#[allow(clippy::result_large_err)]
 pub(crate) async fn ingest_source(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -101,6 +102,7 @@ pub(crate) async fn ingest_source(
     }
 }
 
+#[allow(clippy::result_large_err)]
 async fn store_points(state: &AppState, points: Vec<MetricPoint>) -> Result<usize, Response> {
     let n = points.len();
     let mut points = points;
@@ -118,6 +120,7 @@ async fn store_points(state: &AppState, points: Vec<MetricPoint>) -> Result<usiz
     Ok(n)
 }
 
+#[allow(clippy::result_large_err)]
 async fn store_events(
     state: &AppState,
     source_id: Ulid,
