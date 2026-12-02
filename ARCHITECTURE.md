@@ -52,6 +52,21 @@ Two kinds of data, both keyed by a **source** (the `Site` struct, aliased as
 Metric tags are stored as canonical JSON. Series queries aggregate per
 `(bucket, tag set)` in DataFusion, then filter and group by tag value in Rust.
 
+OTLP/HTTP metrics (`/v1/metrics`) are decoded in `stomatopod-ingest::otlp`
+with hand-written prost messages for the metrics subset of the schema (the
+official field numbers, so any exporter's protobuf decodes, and serde for
+OTLP/JSON), then flattened into metric points.
+
+### SQL
+
+`StorageBackend::run_sql` builds a fresh DataFusion `SessionContext` per
+request with exactly two tables registered, `events` and `metrics`, both
+pointed at the caller's source directories (`store::embedded::sql`). Nothing
+else is visible, DDL, DML and `SET`/other statements are refused through
+`SQLOptions`, and each request has a 512 MB memory pool, a 30 s timeout and a
+10,000-row cap. Saved queries are rows in the SQLite `saved_queries` table,
+unique by `(site_id, name)`.
+
 ## Trait boundary
 
 All query and metadata access goes through:

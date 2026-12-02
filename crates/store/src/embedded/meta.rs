@@ -15,6 +15,7 @@ use stomatopod_core::{
         api_key::{ApiKey, ApiKeyScope},
         digest::{DigestFrequency, DigestSubscription},
         org::{Funnel, Organization, Plan, User, UserRole},
+        saved_query::SavedQuery,
         site::{Site, SourceKind},
     },
     error::StoreError,
@@ -96,6 +97,17 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_funnels_site_id ON funnels(site_id);
+
+        CREATE TABLE IF NOT EXISTS saved_queries (
+            id          TEXT PRIMARY KEY,
+            site_id     TEXT NOT NULL REFERENCES sites(id),
+            name        TEXT NOT NULL,
+            sql         TEXT NOT NULL,
+            description TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            UNIQUE (site_id, name)
+        );
 
         CREATE TABLE IF NOT EXISTS api_keys (
             id             TEXT PRIMARY KEY,
@@ -393,6 +405,24 @@ fn row_to_alert_channel(row: &rusqlite::Row<'_>) -> rusqlite::Result<AlertChanne
     })
 }
 
+const SAVED_QUERY_COLS: &str = "id, site_id, name, sql, description, created_at, updated_at";
+
+fn row_to_saved_query(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedQuery> {
+    let id_str: String = row.get(0)?;
+    let site_id_str: String = row.get(1)?;
+    let created_at: String = row.get(5)?;
+    let updated_at: String = row.get(6)?;
+    Ok(SavedQuery {
+        id: Ulid::from_string(&id_str).unwrap_or_default(),
+        site_id: Ulid::from_string(&site_id_str).unwrap_or_default(),
+        name: row.get(2)?,
+        sql: row.get(3)?,
+        description: row.get(4)?,
+        created_at: parse_utc(&created_at),
+        updated_at: parse_utc(&updated_at),
+    })
+}
+
 fn row_to_funnel(row: &rusqlite::Row<'_>) -> rusqlite::Result<Funnel> {
     let id_str: String = row.get(0)?;
     let site_id_str: String = row.get(1)?;
@@ -599,6 +629,11 @@ impl MetaStore for SqliteMeta {
             conn.execute("DELETE FROM funnels WHERE site_id = ?1", params![id_str])
                 .map_err(StoreError::db)?;
             conn.execute(
+                "DELETE FROM saved_queries WHERE site_id = ?1",
+                params![id_str],
+            )
+            .map_err(StoreError::db)?;
+            conn.execute(
                 "DELETE FROM alert_channels WHERE site_id = ?1",
                 params![id_str],
             )
@@ -777,6 +812,85 @@ impl MetaStore for SqliteMeta {
             conn.execute("DELETE FROM funnels WHERE id = ?1", params![id.to_string()])
                 .map(|_| ())
                 .map_err(StoreError::db)
+        })
+    }
+
+    // ---- Saved SQL queries ----
+    async fn upsert_saved_query(&self, q: &SavedQuery) -> Result<SavedQuery, StoreError> {
+        let q = q.clone();
+        db!(self.conn, |conn: &Connection| {
+            conn.execute(
+                "INSERT INTO saved_queries
+                    (id, site_id, name, sql, description, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (site_id, name) DO UPDATE SET
+                    sql = excluded.sql,
+                    description = excluded.description,
+                    updated_at = excluded.updated_at",
+                params![
+                    q.id.to_string(),
+                    q.site_id.to_string(),
+                    q.name,
+                    q.sql,
+                    q.description,
+                    q.created_at.to_rfc3339(),
+                    q.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(StoreError::db)?;
+            conn.query_row(
+                &format!(
+                    "SELECT {SAVED_QUERY_COLS} FROM saved_queries WHERE site_id = ?1 AND name = ?2"
+                ),
+                params![q.site_id.to_string(), q.name],
+                row_to_saved_query,
+            )
+            .map_err(StoreError::db)
+        })
+    }
+
+    async fn get_saved_query(
+        &self,
+        site_id: Ulid,
+        name: &str,
+    ) -> Result<Option<SavedQuery>, StoreError> {
+        let name = name.to_string();
+        db!(self.conn, |conn: &Connection| {
+            conn.query_row(
+                &format!(
+                    "SELECT {SAVED_QUERY_COLS} FROM saved_queries WHERE site_id = ?1 AND name = ?2"
+                ),
+                params![site_id.to_string(), name],
+                row_to_saved_query,
+            )
+            .optional()
+            .map_err(StoreError::db)
+        })
+    }
+
+    async fn list_saved_queries(&self, site_id: Ulid) -> Result<Vec<SavedQuery>, StoreError> {
+        db!(self.conn, |conn: &Connection| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {SAVED_QUERY_COLS} FROM saved_queries WHERE site_id = ?1 ORDER BY name"
+                ))
+                .map_err(StoreError::db)?;
+            let rows = stmt
+                .query_map(params![site_id.to_string()], row_to_saved_query)
+                .map_err(StoreError::db)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::db)
+        })
+    }
+
+    async fn delete_saved_query(&self, site_id: Ulid, name: &str) -> Result<bool, StoreError> {
+        let name = name.to_string();
+        db!(self.conn, |conn: &Connection| {
+            conn.execute(
+                "DELETE FROM saved_queries WHERE site_id = ?1 AND name = ?2",
+                params![site_id.to_string(), name],
+            )
+            .map(|n| n > 0)
+            .map_err(StoreError::db)
         })
     }
 

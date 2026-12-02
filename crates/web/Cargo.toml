@@ -134,3 +134,5 @@ stomatopod-store = { path = "../store" }
 stomatopod-ingest = { path = "../ingest" }
 stomatopod-alerts = { path = "../alerts" }
 stomatopod-api = { path = "../api" }
+prost = "0.13"
+flate2 = "1"

@@ -76,6 +76,23 @@ impl ApiClient {
         Ok(resp.json().await?)
     }
 
+    pub async fn put<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let mut req = self.client.put(&url).json(body);
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("API error {}: {}", resp.status(), resp.text().await?);
+        }
+        Ok(resp.json().await?)
+    }
+
     /// GET with query-string pairs (repeat a key to send it more than once).
     pub async fn get_query<T: DeserializeOwned>(
         &self,

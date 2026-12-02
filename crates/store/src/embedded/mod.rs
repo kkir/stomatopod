@@ -4,6 +4,7 @@ pub mod meta;
 pub mod metrics;
 pub mod persistence;
 pub mod reader;
+pub mod sql;
 pub mod util;
 pub mod wal;
 pub mod wal_common;
@@ -26,6 +27,7 @@ use stomatopod_core::{
         funnel::{FunnelQuery, FunnelResult},
         metrics::{MetricInfo, MetricSeriesQuery, MetricSeriesResult},
         pageviews::{Filter, PageviewsQuery, PageviewsResult, TimeRange, TopList, TopListField},
+        sql::SqlQueryResult,
     },
     traits::{MetaStore, StorageBackend},
 };
@@ -35,6 +37,7 @@ use self::{
     meta::SqliteMeta,
     metrics::{MetricBuffer, MetricsReader, MetricsWriter},
     reader::EmbeddedReader,
+    sql::SqlEngine,
     wal::{MetricsWal, Wal},
     writer::ParquetWriter,
 };
@@ -43,6 +46,7 @@ pub struct EmbeddedBackend {
     pub meta: Arc<SqliteMeta>,
     pub reader: Arc<EmbeddedReader>,
     pub metrics: Arc<MetricsReader>,
+    sql: SqlEngine,
     tx: mpsc::Sender<Vec<Event>>,
     metrics_tx: mpsc::Sender<Vec<MetricPoint>>,
 }
@@ -86,6 +90,7 @@ impl EmbeddedBackend {
         metrics_wal.replay(&metrics_buffer)?;
         let metrics = Arc::new(MetricsReader::new(metrics_dir.clone()).await?);
         let (metrics_tx, metrics_rx) = mpsc::channel::<Vec<MetricPoint>>(256);
+        let sql = SqlEngine::new(data_dir.join("parquet"), metrics_dir.clone());
         let metrics_writer = MetricsWriter::new(
             metrics_dir,
             cfg.parquet_flush_rows.max(1_000),
@@ -97,6 +102,7 @@ impl EmbeddedBackend {
             meta,
             reader,
             metrics,
+            sql,
             tx,
             metrics_tx,
         })
@@ -120,6 +126,15 @@ impl StorageBackend for EmbeddedBackend {
             .send(points)
             .await
             .map_err(|_| StoreError::Unavailable("metrics ingest channel closed".into()))
+    }
+
+    async fn run_sql(
+        &self,
+        source_id: Ulid,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<SqlQueryResult, StoreError> {
+        self.sql.run(source_id, sql, max_rows).await
     }
 
     async fn query_metric_series(
@@ -319,6 +334,32 @@ impl MetaStore for EmbeddedBackend {
 
     async fn update_user_password(&self, id: Ulid, password_hash: &str) -> Result<(), StoreError> {
         self.meta.update_user_password(id, password_hash).await
+    }
+
+    async fn upsert_saved_query(
+        &self,
+        q: &stomatopod_core::domain::saved_query::SavedQuery,
+    ) -> Result<stomatopod_core::domain::saved_query::SavedQuery, StoreError> {
+        self.meta.upsert_saved_query(q).await
+    }
+
+    async fn get_saved_query(
+        &self,
+        site_id: Ulid,
+        name: &str,
+    ) -> Result<Option<stomatopod_core::domain::saved_query::SavedQuery>, StoreError> {
+        self.meta.get_saved_query(site_id, name).await
+    }
+
+    async fn list_saved_queries(
+        &self,
+        site_id: Ulid,
+    ) -> Result<Vec<stomatopod_core::domain::saved_query::SavedQuery>, StoreError> {
+        self.meta.list_saved_queries(site_id).await
+    }
+
+    async fn delete_saved_query(&self, site_id: Ulid, name: &str) -> Result<bool, StoreError> {
+        self.meta.delete_saved_query(site_id, name).await
     }
 
     async fn create_funnel(

@@ -5,4 +5,5 @@ pub mod auth;
 pub mod data;
 pub mod digest;
 pub mod insights;
+pub mod query;
 pub mod sites;
