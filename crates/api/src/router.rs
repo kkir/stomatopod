@@ -6,17 +6,21 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use tower_http::{compression::CompressionLayer, trace::TraceLayer};
+use tower_http::{
+    compression::CompressionLayer, decompression::RequestDecompressionLayer, trace::TraceLayer,
+};
 
 use crate::{
     middleware::{auth::require_api_auth, cors::ingest_cors, security_headers::security_headers},
     openapi,
-    routes::{analytics, api, api_keys, auth, data, digest, insights, sites},
+    routes::{analytics, api, api_keys, auth, data, digest, insights, query, sites},
     state::AppState,
 };
 
 /// Largest accepted file-import body (256 MiB).
 const IMPORT_BODY_LIMIT: usize = 256 * 1024 * 1024;
+/// OTLP export bodies, after decompression.
+const OTLP_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Builds the non-SPA router: the REST API, ingest, and auth. The Dioxus
 /// application itself (SSR + hydration + static assets) is merged on top of
@@ -60,6 +64,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .route("/api/v1/import/metrics", post(data::import_metrics))
                 .route("/api/v1/import/events", post(data::import_events))
                 .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT)),
+        )
+        .merge(
+            // OpenTelemetry OTLP/HTTP. Exporters append `/v1/metrics` to a
+            // base endpoint, so serve it at the root and under /api/v1/otlp.
+            // Collectors gzip by default.
+            Router::new()
+                .route("/v1/metrics", post(data::post_otlp_metrics))
+                .route("/api/v1/otlp/v1/metrics", post(data::post_otlp_metrics))
+                .layer(DefaultBodyLimit::max(OTLP_BODY_LIMIT))
+                .layer(RequestDecompressionLayer::new()),
         );
 
     // Analytics JSON API routes (bearer token or session auth)
@@ -90,6 +104,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sources/{site}/metrics/{name}",
             get(data::metric_series),
+        )
+        .route("/api/v1/sites/{site}/sql", post(query::run_sql))
+        .route("/api/v1/sources/{site}/sql", post(query::run_sql))
+        .route("/api/v1/sites/{site}/queries", get(query::list_queries))
+        .route("/api/v1/sources/{site}/queries", get(query::list_queries))
+        .route(
+            "/api/v1/sites/{site}/queries/{name}",
+            get(query::get_query)
+                .put(query::save_query)
+                .delete(query::delete_query),
+        )
+        .route(
+            "/api/v1/sources/{site}/queries/{name}",
+            get(query::get_query)
+                .put(query::save_query)
+                .delete(query::delete_query),
+        )
+        .route(
+            "/api/v1/sites/{site}/queries/{name}/run",
+            post(query::run_query),
+        )
+        .route(
+            "/api/v1/sources/{site}/queries/{name}/run",
+            post(query::run_query),
         )
         .route("/api/v1/me", get(api::me))
         .route("/api/v1/me/password", post(api::change_password))

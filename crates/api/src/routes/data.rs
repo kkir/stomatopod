@@ -33,6 +33,7 @@ use stomatopod_ingest::{
         parse_events_ndjson, parse_metrics_csv, parse_metrics_ndjson, parse_tag_pairs, ImportFormat,
     },
     metrics::{build_points, parse_timestamp_str, MetricsBody, RowError, MAX_POINTS_PER_REQUEST},
+    otlp::{self, OtlpEncoding},
 };
 
 use crate::{
@@ -193,6 +194,73 @@ pub async fn post_metrics(
         Ok(n) => accepted(n),
         Err(r) => r,
     }
+}
+
+/// Most metric points one OTLP export may expand into.
+pub const MAX_OTLP_POINTS: usize = 100_000;
+
+/// POST /v1/metrics — OpenTelemetry OTLP/HTTP metrics export.
+///
+/// Point an OTLP exporter at the server root (e.g.
+/// `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://host/v1/metrics`) with an
+/// `Authorization: Bearer sk_live_…` header. Accepts protobuf or JSON, gzip
+/// or plain. Points that cannot be stored are reported as a partial success.
+#[utoipa::path(
+    post,
+    path = "/v1/metrics",
+    tag = "ingest",
+    security(("ingest_key" = [])),
+    request_body(
+        content = String,
+        description = "OTLP ExportMetricsServiceRequest (application/x-protobuf or application/json)"
+    ),
+    responses(
+        (status = 200, description = "ExportMetricsServiceResponse, in the request's encoding"),
+        (status = 400, description = "Body could not be decoded"),
+        (status = 401, description = "Missing or invalid ingest key"),
+        (status = 415, description = "Content-Type is not protobuf or JSON")
+    )
+)]
+pub async fn post_otlp_metrics(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let source_id = match ingest_source(&state, &headers).await {
+        Ok(id) => id,
+        Err(r) => return r,
+    };
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let Some(encoding) = OtlpEncoding::from_content_type(content_type) else {
+        return error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/x-protobuf or application/json",
+        );
+    };
+    let req = match otlp::decode_request(&body, encoding) {
+        Ok(r) => r,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    let converted = otlp::convert(&req, source_id, Utc::now());
+    if converted.points.len() > MAX_OTLP_POINTS {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("at most {MAX_OTLP_POINTS} points per export; lower the exporter batch size"),
+        );
+    }
+    if let Err(r) = store_points(&state, converted.points).await {
+        return r;
+    }
+    let bytes = otlp::encode_response(converted.rejected, converted.first_error, encoding);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, encoding.content_type())],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

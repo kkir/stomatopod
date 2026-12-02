@@ -801,3 +801,78 @@ async fn digest_bounce_disables_after_threshold() {
         .unwrap()
         .is_empty());
 }
+
+// ---- Saved query tests ----
+
+fn make_saved(
+    site_id: Ulid,
+    name: &str,
+    sql: &str,
+) -> stomatopod_core::domain::saved_query::SavedQuery {
+    let now = Utc::now();
+    stomatopod_core::domain::saved_query::SavedQuery {
+        id: Ulid::new(),
+        site_id,
+        name: name.into(),
+        sql: sql.into(),
+        description: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[tokio::test]
+async fn saved_queries_upsert_list_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = open_meta(&dir).await;
+    let org = make_org();
+    meta.create_org(&org).await.unwrap();
+    let site = make_site(org.id);
+    meta.create_site(&site).await.unwrap();
+
+    let first = meta
+        .upsert_saved_query(&make_saved(site.id, "b-query", "SELECT 1"))
+        .await
+        .unwrap();
+    meta.upsert_saved_query(&make_saved(site.id, "a-query", "SELECT 2"))
+        .await
+        .unwrap();
+
+    // Re-saving under the same name keeps the id and replaces the SQL.
+    let mut again = make_saved(site.id, "b-query", "SELECT 3");
+    again.description = Some("three".into());
+    let updated = meta.upsert_saved_query(&again).await.unwrap();
+    assert_eq!(updated.id, first.id);
+    assert_eq!(updated.sql, "SELECT 3");
+    assert_eq!(updated.description.as_deref(), Some("three"));
+
+    let names: Vec<_> = meta
+        .list_saved_queries(site.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|q| q.name)
+        .collect();
+    assert_eq!(names, vec!["a-query", "b-query"]);
+    assert!(meta
+        .list_saved_queries(Ulid::new())
+        .await
+        .unwrap()
+        .is_empty());
+
+    assert!(meta.delete_saved_query(site.id, "a-query").await.unwrap());
+    assert!(!meta.delete_saved_query(site.id, "a-query").await.unwrap());
+    assert!(meta
+        .get_saved_query(site.id, "a-query")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        meta.get_saved_query(site.id, "b-query")
+            .await
+            .unwrap()
+            .unwrap()
+            .sql,
+        "SELECT 3"
+    );
+}

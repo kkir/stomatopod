@@ -13,6 +13,7 @@ mod query;
 mod req;
 mod sites;
 mod skills;
+mod sql;
 
 use clap::{Parser, Subcommand};
 
@@ -57,6 +58,13 @@ enum Commands {
         #[command(subcommand)]
         cmd: data::MetricsCommand,
     },
+    /// Run read-only SQL over a source's `events` and `metrics` tables.
+    Sql(sql::SqlArgs),
+    /// Manage and run saved SQL queries.
+    Queries {
+        #[command(subcommand)]
+        cmd: sql::QueriesCommand,
+    },
     /// Load CSV or NDJSON files of metrics or events (needs an ingest key).
     Import {
         #[command(subcommand)]
@@ -87,6 +95,8 @@ async fn main() -> anyhow::Result<()> {
         Commands::Alerts { cmd } => alerts::run(cmd, &client).await,
         Commands::Metrics { cmd } => data::run_metrics(cmd, &client).await,
         Commands::Import { cmd } => data::run_import(cmd, &client).await,
+        Commands::Sql(args) => sql::run_sql(args, &client).await,
+        Commands::Queries { cmd } => sql::run_queries(cmd, &client).await,
         Commands::Describe => {
             println!("{}", serde_json::to_string_pretty(&describe())?);
             Ok(())
@@ -135,6 +145,24 @@ fn describe() -> serde_json::Value {
                     { "name": "--agg", "default": "avg", "note": "avg, sum, min, max, count." },
                     { "name": "--group-by", "required": false, "note": "Tag key; one series per value." },
                     { "name": "--tag", "required": false, "note": "Repeatable key:value filter." }
+                ]
+            },
+            {
+                "name": "sql",
+                "description": "Run one read-only SQL statement (DataFusion dialect) over the source's `events` and `metrics` tables. metrics: source_id, name, timestamp, value, tags (JSON text). events: name, timestamp, url, properties (JSON text), browser, os, country_code, ... Use json_get_str(tags, 'host') for JSON fields.",
+                "args": [
+                    { "name": "--site", "required": true },
+                    { "name": "SQL", "required": true, "note": "Or `-` for stdin, or --file PATH." },
+                    { "name": "--limit", "required": false, "note": "1 to 10000; default 1000. `truncated` is true when more rows matched." },
+                    { "name": "--format", "default": "json", "note": "json, table or csv." }
+                ]
+            },
+            {
+                "name": "queries list|show|save|run|delete",
+                "description": "Saved SQL queries per source. save NAME SQL [--description]; run NAME [--limit] [--format].",
+                "args": [
+                    { "name": "--site", "required": true },
+                    { "name": "NAME", "required": true, "note": "Letters, digits, '.', '_' and '-'." }
                 ]
             },
             {

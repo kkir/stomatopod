@@ -141,6 +141,42 @@ STOMATOPOD_INGEST_KEY=$INGEST_KEY stoma import metrics pump-7.csv --tag device:p
 stoma metrics series --site <source-id> --name cpu.usage --range 24h --bucket 5m --group-by host
 ```
 
+**OpenTelemetry.** Any OTLP/HTTP exporter or the OpenTelemetry Collector can
+send metrics (protobuf or JSON, gzip or plain). Gauges and sums are stored as
+points; histograms and summaries as `<name>.count`, `<name>.sum`, `.min`,
+`.max` and per-quantile points. Data point attributes, plus `service.*`,
+`host.name` and `deployment.environment`, become tags.
+
+```bash
+OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://analytics.example.com/v1/metrics
+OTEL_EXPORTER_OTLP_METRICS_HEADERS="Authorization=Bearer $INGEST_KEY"
+OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/protobuf
+```
+
+### Querying with SQL
+
+Each source can be queried with read-only SQL ([DataFusion](https://datafusion.apache.org/user-guide/sql/)
+dialect) over two tables that hold only that source's data: `metrics`
+(`name`, `timestamp`, `value`, `tags` as JSON text) and `events` (`name`,
+`timestamp`, `url`, `properties` as JSON text, browser, OS, country, ...).
+`json_get_str(tags, 'host')` and the `->>` operator read JSON fields.
+Queries are capped at 10,000 rows, 512 MB of memory and 30 seconds.
+
+```bash
+stoma sql --site <source-id> --format table \
+  "SELECT date_trunc('hour', timestamp) AS hour, json_get_str(tags, 'host') AS host, avg(value)
+   FROM metrics WHERE name = 'cpu.usage' GROUP BY 1, 2 ORDER BY 1"
+
+# Save a query under a name, then run it from anywhere
+stoma queries save --site <source-id> signups-by-plan \
+  "SELECT properties->>'plan' AS plan, count(*) FROM events WHERE name = 'signup' GROUP BY 1"
+stoma queries run --site <source-id> signups-by-plan --format csv
+```
+
+Over HTTP: `POST /api/v1/sources/{id}/sql` with `{"sql": "...", "limit": 100}`,
+and `GET|PUT|DELETE /api/v1/sources/{id}/queries/{name}` plus
+`POST .../queries/{name}/run` for saved queries.
+
 ## Production checklist
 
 1. Mount a **named volume or bind mount** at `/app/data` (or set `STOMATOPOD_STORAGE__DATA_DIR`).

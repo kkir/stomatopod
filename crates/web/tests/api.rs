@@ -1691,6 +1691,9 @@ async fn openapi_json_is_public_and_lists_core_paths() {
     assert!(paths.contains_key("/api/v1/metrics"));
     assert!(paths.contains_key("/api/v1/import/metrics"));
     assert!(paths.contains_key("/api/v1/sites/{site}/metrics/{name}"));
+    assert!(paths.contains_key("/api/v1/sources/{site}/sql"));
+    assert!(paths.contains_key("/v1/metrics"));
+    assert!(paths.contains_key("/api/v1/sources/{site}/queries/{name}/run"));
     assert!(paths.contains_key("/api/v1/sites"));
     assert!(paths.contains_key("/api/v1/sites/{site}/pageviews"));
     assert!(paths.contains_key("/openapi.json"));
@@ -4081,4 +4084,331 @@ async fn sources_endpoint_creates_non_web_source() {
         let resp = make_app(ctx.state.clone()).oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
     }
+}
+
+// ---- SQL and saved queries ----
+
+#[tokio::test]
+async fn sql_endpoint_and_saved_queries() {
+    let ctx = setup_for_data().await;
+    let (site, key, token) = source_with_ingest_key(&ctx).await;
+    let t0 = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+    let body = serde_json::json!([
+        { "name": "temp", "value": 20.0, "timestamp": t0, "tags": { "room": "a" } },
+        { "name": "temp", "value": 24.0, "timestamp": t0, "tags": { "room": "b" } },
+    ]);
+    let (status, _) = post_raw(
+        ctx.state.clone(),
+        "/api/v1/metrics",
+        &key,
+        "application/json",
+        body.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_json(
+        ctx.state.clone(),
+        &format!("/api/v1/sources/{}/metrics?range=1d", site.id),
+        &token,
+        |j| j["metrics"].as_array().is_some_and(|m| !m.is_empty()),
+    )
+    .await;
+
+    let sql_uri = format!("/api/v1/sources/{}/sql", site.id);
+    let (status, json) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &sql_uri,
+        &token,
+        Some(serde_json::json!({ "sql": "SELECT avg(value) AS v, count(*) AS n FROM metrics" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["rows"][0]["v"], 22.0);
+    assert_eq!(json["rows"][0]["n"], 2);
+    assert_eq!(json["columns"][0]["name"], "v");
+    assert_eq!(json["truncated"], false);
+
+    // Refused and broken SQL are 400s with a message.
+    for sql in ["DROP TABLE metrics", "SELECT * FROM nope", ""] {
+        let (status, json) = send_json(
+            ctx.state.clone(),
+            "POST",
+            &sql_uri,
+            &token,
+            Some(serde_json::json!({ "sql": sql })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{sql}: {json}");
+        assert!(json["error"].is_string());
+    }
+    let (status, _) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &sql_uri,
+        &token,
+        Some(serde_json::json!({ "sql": "SELECT 1", "limit": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Ingest keys cannot read.
+    let (status, _) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &sql_uri,
+        &key,
+        Some(serde_json::json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN);
+
+    // Saved queries: create, list, run, replace, delete.
+    let q_uri = format!("/api/v1/sources/{}/queries/temp-by-room", site.id);
+    let (status, json) = send_json(
+        ctx.state.clone(),
+        "PUT",
+        &q_uri,
+        &token,
+        Some(serde_json::json!({
+            "sql": "SELECT json_get_str(tags, 'room') AS room, max(value) AS v FROM metrics GROUP BY 1 ORDER BY 1",
+            "description": "Peak temperature per room",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["name"], "temp-by-room");
+    let id = json["id"].clone();
+
+    let (status, json) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &format!("{q_uri}/run"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["rows"][0]["room"], "a");
+    assert_eq!(json["rows"][1]["v"], 24.0);
+
+    let (status, json) = send_json(
+        ctx.state.clone(),
+        "PUT",
+        &q_uri,
+        &token,
+        Some(serde_json::json!({ "sql": "SELECT 1 AS one" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["id"], id, "re-saving keeps the id");
+    let (_, json) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &format!("{q_uri}/run"),
+        &token,
+        Some(serde_json::json!({ "limit": 5 })),
+    )
+    .await;
+    assert_eq!(json["rows"][0]["one"], 1);
+
+    let (status, json) = get_json(
+        ctx.state.clone(),
+        &format!("/api/v1/sites/{}/queries", site.id),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["queries"].as_array().unwrap().len(), 1);
+
+    let (status, _) = send_json(
+        ctx.state.clone(),
+        "PUT",
+        &format!("/api/v1/sources/{}/queries/bad%20name", site.id),
+        &token,
+        Some(serde_json::json!({ "sql": "SELECT 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send_json(ctx.state.clone(), "DELETE", &q_uri, &token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(ctx.state.clone(), "DELETE", &q_uri, &token, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &format!("{q_uri}/run"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---- OTLP metrics ----
+
+#[tokio::test]
+async fn otlp_metrics_protobuf_gzip_and_json() {
+    use prost::Message;
+    use std::io::Write;
+    use stomatopod_ingest::otlp::*;
+
+    let ctx = setup_for_data().await;
+    let (site, key, token) = source_with_ingest_key(&ctx).await;
+    let nanos = (Utc::now() - chrono::Duration::minutes(5))
+        .timestamp_nanos_opt()
+        .unwrap() as u64;
+    let kv = |k: &str, v: &str| KeyValue {
+        key: k.into(),
+        value: Some(AnyValue {
+            string_value: Some(v.into()),
+            ..Default::default()
+        }),
+    };
+    let req = ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: Some(Resource {
+                attributes: vec![kv("service.name", "checkout")],
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric {
+                    name: "orders.pending".into(),
+                    gauge: Some(Gauge {
+                        data_points: vec![NumberDataPoint {
+                            attributes: vec![kv("region", "eu")],
+                            time_unix_nano: nanos,
+                            as_int: Some(4),
+                            ..Default::default()
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+        }],
+    };
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&req.encode_to_vec()).unwrap();
+    let body = gz.finish().unwrap();
+
+    let send = |uri: &'static str, ct: &'static str, gzip: bool, bearer: String, body: Vec<u8>| {
+        let state = ctx.state.clone();
+        async move {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", format!("Bearer {bearer}"))
+                .header("content-type", ct);
+            if gzip {
+                b = b.header("content-encoding", "gzip");
+            }
+            let resp = make_app(state)
+                .oneshot(b.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            (status, ct, body_bytes(resp).await)
+        }
+    };
+
+    let (status, ct, bytes) = send(
+        "/v1/metrics",
+        "application/x-protobuf",
+        true,
+        key.clone(),
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(ct, "application/x-protobuf");
+    assert!(ExportMetricsServiceResponse::decode(bytes.as_ref())
+        .unwrap()
+        .partial_success
+        .is_none());
+
+    // JSON, with one bad metric name reported as a partial success.
+    let json = serde_json::json!({ "resourceMetrics": [{ "scopeMetrics": [{ "metrics": [
+        { "name": "orders.pending", "gauge": { "dataPoints": [
+            { "timeUnixNano": nanos.to_string(), "asDouble": 6.0,
+              "attributes": [{ "key": "region", "value": { "stringValue": "us" } }] }
+        ]}},
+        { "name": "bad name", "gauge": { "dataPoints": [{ "asDouble": 1.0 }] } }
+    ]}]}]});
+    let (status, ct, bytes) = send(
+        "/api/v1/otlp/v1/metrics",
+        "application/json",
+        false,
+        key.clone(),
+        json.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ct, "application/json");
+    let resp: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(resp["partialSuccess"]["rejectedDataPoints"], 1);
+
+    let (status, _, _) = send(
+        "/v1/metrics",
+        "text/plain",
+        false,
+        key.clone(),
+        b"x".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, _, _) = send(
+        "/v1/metrics",
+        "application/x-protobuf",
+        false,
+        key.clone(),
+        b"\xff\xff\xff".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = send(
+        "/v1/metrics",
+        "application/json",
+        false,
+        token.clone(),
+        b"{}".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let json = wait_for_json(
+        ctx.state.clone(),
+        &format!(
+            "/api/v1/sources/{}/metrics/orders.pending?range=24h&bucket=1d&agg=sum&group_by=region",
+            site.id
+        ),
+        &token,
+        |j| j["series"].as_array().is_some_and(|s| s.len() == 2),
+    )
+    .await;
+    assert_eq!(json["series"][0]["group"], "eu");
+    assert_eq!(json["series"][0]["points"][0]["value"], 4.0);
+    assert_eq!(json["series"][1]["points"][0]["value"], 6.0);
+
+    let (_, json) = send_json(
+        ctx.state.clone(),
+        "POST",
+        &format!("/api/v1/sources/{}/sql", site.id),
+        &token,
+        Some(serde_json::json!({
+            "sql": "SELECT DISTINCT json_get_str(tags, 'service.name') AS svc FROM metrics WHERE json_get_str(tags, 'region') = 'eu'"
+        })),
+    )
+    .await;
+    assert_eq!(json["rows"][0]["svc"], "checkout");
 }

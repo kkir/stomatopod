@@ -8,6 +8,7 @@ use crate::{
         api_key::ApiKey,
         digest::DigestSubscription,
         org::{Funnel, Organization, User},
+        saved_query::SavedQuery,
         site::Site,
     },
     error::StoreError,
@@ -17,6 +18,7 @@ use crate::{
         funnel::{FunnelQuery, FunnelResult},
         metrics::{MetricInfo, MetricSeriesQuery, MetricSeriesResult},
         pageviews::{Filter, PageviewsQuery, PageviewsResult, TimeRange, TopList, TopListField},
+        sql::SqlQueryResult,
     },
 };
 
@@ -52,6 +54,18 @@ pub trait StorageBackend: Send + Sync + 'static {
         source_id: Ulid,
         range: &TimeRange,
     ) -> Result<Vec<MetricInfo>, StoreError>;
+
+    // ---- SQL ----
+
+    /// Run a read-only SQL statement against one source's data, exposed as
+    /// the tables `events` and `metrics`. Returns at most `max_rows` rows.
+    /// Invalid or disallowed SQL is reported as `StoreError::Query`.
+    async fn run_sql(
+        &self,
+        source_id: Ulid,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<SqlQueryResult, StoreError>;
 
     // ---- Analytics queries ----
 
@@ -163,6 +177,18 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn get_funnel(&self, id: Ulid) -> Result<Option<Funnel>, StoreError>;
     async fn list_funnels(&self, site_id: Ulid) -> Result<Vec<Funnel>, StoreError>;
     async fn delete_funnel(&self, id: Ulid) -> Result<(), StoreError>;
+
+    // ---- Saved SQL queries ----
+    /// Insert or replace (by source and name) a saved query.
+    async fn upsert_saved_query(&self, q: &SavedQuery) -> Result<SavedQuery, StoreError>;
+    async fn get_saved_query(
+        &self,
+        site_id: Ulid,
+        name: &str,
+    ) -> Result<Option<SavedQuery>, StoreError>;
+    async fn list_saved_queries(&self, site_id: Ulid) -> Result<Vec<SavedQuery>, StoreError>;
+    /// Returns whether a query was removed.
+    async fn delete_saved_query(&self, site_id: Ulid, name: &str) -> Result<bool, StoreError>;
 
     // ---- Analytics alerts ----
     async fn create_analytics_alert(&self, alert: &AnalyticsAlert) -> Result<(), StoreError>;

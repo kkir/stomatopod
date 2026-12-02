@@ -6,4 +6,5 @@ pub mod event;
 pub mod incident;
 pub mod metric;
 pub mod org;
+pub mod saved_query;
 pub mod site;
