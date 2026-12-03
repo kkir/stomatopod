@@ -1,0 +1,35 @@
+[package]
+name = "stomatopod-app"
+version.workspace = true
+edition = "2024"
+rust-version = "1.99"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Stomatopod console: the server-rendered Topcoat web UI"
+
+[dependencies]
+stomatopod-core = { path = "../core" }
+stomatopod-api = { path = "../api" }
+topcoat = { version = "0.12.1", features = ["tailwind", "tower"] }
+# Bundling runs in-process (`stomatopod bundle-assets`), so no CLI is needed.
+topcoat-asset = { version = "0.12.1", features = ["bundler"] }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+ulid = { workspace = true }
+tracing = { workspace = true }
+
+[build-dependencies]
+topcoat = { version = "0.12.1", default-features = false, features = ["tailwind"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+http = "1"
+http-body-util = { workspace = true }
+dashmap = "6"
+stomatopod-store = { path = "../store" }
+stomatopod-ingest = { path = "../ingest" }

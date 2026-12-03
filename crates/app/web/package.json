@@ -1,0 +1,20 @@
+{
+  "name": "stomatopod-console-elements",
+  "private": true,
+  "type": "module",
+  "description": "Web components for the Stomatopod console, built with UI SDK and bundled into ../assets.",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "build": "esbuild src/stoma-chart.ts --bundle --format=esm --minify --target=es2022 --legal-comments=eof --banner:js=\"/* Generated from crates/app/web by npm run build. Includes @ui-sdk/core and @ui-sdk/web, Apache-2.0, see crates/app/web/LICENSE-ui-sdk. */\" --outfile=../assets/stoma-chart.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@ui-sdk/core": "0.1.0-beta.23",
+    "@ui-sdk/web": "0.1.0-beta.23",
+    "esbuild": "0.28.2",
+    "jsdom": "31.0.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

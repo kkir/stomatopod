@@ -46,6 +46,11 @@ COPY . .
 # `.../web/{server, public/}` — the server binary next to its static assets.
 RUN cd crates/web && dx build --platform web --release
 
+# The Topcoat console at /console serves its stylesheet and scripts from a
+# bundle that the binary writes out of its own build, while the source files
+# it references still exist.
+RUN target/dx/stomatopod/release/web/server bundle-assets --out /app/console-assets
+
 FROM debian:trixie-slim AS runtime
 
 RUN apt-get update \
@@ -62,6 +67,8 @@ WORKDIR /app
 COPY --from=builder /app/target/dx/stomatopod/release/web/server /usr/local/bin/stomatopod
 COPY --from=builder /app/target/dx/stomatopod/release/web/public /app/public
 ENV DIOXUS_PUBLIC_PATH=/app/public
+COPY --from=builder /app/console-assets /app/console-assets
+ENV STOMATOPOD_CONSOLE_ASSETS=/app/console-assets
 
 RUN mkdir -p /app/data \
     && chown -R stomatopod:stomatopod /app

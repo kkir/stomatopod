@@ -46,6 +46,13 @@ enum Commands {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Copy the console's static files (stylesheet, scripts) out of this
+    /// binary's build into a directory served at runtime. Run it where the
+    /// build ran, e.g. in the Docker build stage.
+    BundleAssets {
+        #[arg(long, default_value = "assets")]
+        out: std::path::PathBuf,
+    },
 }
 
 /// Synchronous entry point called from `main` on the native (server) build.
@@ -79,6 +86,42 @@ async fn async_main() -> Result<()> {
                 cfg
             };
             serve(cfg).await
+        }
+        Commands::BundleAssets { out } => {
+            let exe = std::fs::read(std::env::current_exe()?)?;
+            stomatopod_app::bundle_assets(&exe, out)?;
+            info!("Console assets bundled into {}", out.display());
+            Ok(())
+        }
+    }
+}
+
+/// Find the console's asset bundle: `STOMATOPOD_CONSOLE_ASSETS`, then an
+/// `assets` directory beside the binary, then (for source checkouts) a fresh
+/// bundle under the data directory.
+fn console_assets(data_dir: &std::path::Path) -> Option<stomatopod_app::AssetBundle> {
+    use stomatopod_app::AssetBundle;
+    if let Ok(dir) = std::env::var("STOMATOPOD_CONSOLE_ASSETS") {
+        match AssetBundle::load_dir(&dir) {
+            Ok(b) => return Some(b),
+            Err(e) => tracing::warn!("STOMATOPOD_CONSOLE_ASSETS={dir}: {e}"),
+        }
+    }
+    if let Ok(b) = AssetBundle::load() {
+        return Some(b);
+    }
+    let out = data_dir.join(".console-assets");
+    let bundled = std::env::current_exe()
+        .and_then(std::fs::read)
+        .and_then(|exe| stomatopod_app::bundle_assets(&exe, &out));
+    match bundled {
+        Ok(b) => Some(b),
+        Err(e) => {
+            tracing::warn!(
+                "console disabled: no asset bundle ({e}). Run `stomatopod bundle-assets` \
+                 where the binary was built and set STOMATOPOD_CONSOLE_ASSETS"
+            );
+            None
         }
     }
 }
@@ -192,7 +235,24 @@ async fn serve(cfg: Config) -> Result<()> {
         .layer(from_fn_with_state(state.clone(), require_auth))
         .layer(from_fn(security_headers));
 
-    let app = rest.merge(dioxus_app);
+    // The Topcoat console at /console (its assets, shards and procedures live
+    // under /_topcoat). Same session guard and headers as the Dioxus app.
+    let app = match console_assets(&state.config.storage.data_dir) {
+        Some(assets) => {
+            let console = stomatopod_app::service(state.clone(), assets);
+            let console = axum::Router::new()
+                .route_service(stomatopod_app::MOUNT, console.clone())
+                .route_service(
+                    &format!("{}/{{*rest}}", stomatopod_app::MOUNT),
+                    console.clone(),
+                )
+                .route_service("/_topcoat/{*rest}", console)
+                .layer(from_fn_with_state(state.clone(), require_auth))
+                .layer(from_fn(security_headers));
+            rest.merge(console).merge(dioxus_app)
+        }
+        None => rest.merge(dioxus_app),
+    };
 
     // `dx serve` and PaaS platforms (Cloud Run, Coolify, etc.) assign the
     // listen port via the PORT environment variable; honor it when present.

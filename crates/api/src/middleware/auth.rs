@@ -192,10 +192,11 @@ fn login_redirect() -> Response {
     resp
 }
 
-/// Dashboard middleware: redirects to /login if unauthenticated.
+/// Dashboard middleware: redirects to /login if unauthenticated, and records
+/// the session as [`Principal::Session`] for handlers that check it.
 pub async fn require_auth(
     State(state): State<Arc<AppState>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let secret = &state.config.auth.secret_key;
@@ -208,6 +209,7 @@ pub async fn require_auth(
     if !session_still_valid(&state, &claims).await {
         return login_redirect();
     }
+    req.extensions_mut().insert(Principal::Session);
     next.run(req).await
 }
 
