@@ -250,6 +250,31 @@ mise run dev          # server on :8080 with DIOXUS_PUBLIC_PATH set
 mise run ui:bundle    # release web bundle (used by Docker)
 ```
 
+### Console (Topcoat)
+
+The new console at `/console` replaces the Dioxus dashboard page by page. It is
+a server-rendered [Topcoat](https://github.com/tokio-rs/topcoat) app in
+[`crates/app`](./crates/app), styled with Tailwind CSS v4 and Topcoat UI
+components, and mounted by the same server behind the same login. Pages:
+sources, and per source an overview, metric charts, a SQL explorer with saved
+queries, recent events, and API keys.
+
+Charts are SVG rendered on the server. The one interactive piece, the chart
+readout (arrow keys or pointer), is a web component built with
+[UI SDK](https://ui-sdk.dev) in [`crates/app/web`](./crates/app/web) and
+committed as a bundle, so building the server needs no Node.
+
+```bash
+cargo build -p stomatopod-web           # Tailwind runs in the app's build script
+stomatopod bundle-assets --out assets   # write the console's CSS/JS next to a release binary
+cd crates/app/web && npm ci && npm test && npm run build   # after editing the web component
+```
+
+At startup the server loads console assets from `STOMATOPOD_CONSOLE_ASSETS`,
+then `assets/` beside the binary, then bundles them into
+`<data_dir>/.console-assets` (which works in a source checkout). The Docker image
+sets `STOMATOPOD_CONSOLE_ASSETS`.
+
 ### Marketing site
 
 Public site in [`crates/www`](./crates/www), shared design system in
@@ -269,6 +294,7 @@ mise run www:bundle
 | `stomatopod-ingest` | `crates/ingest` | Event ingest pipeline |
 | `stomatopod-alerts` | `crates/alerts` | Alert evaluation and delivery |
 | `stomatopod-api` | `crates/api` | REST API (no UI) |
+| `stomatopod-app` | `crates/app` | Topcoat console at `/console` |
 | `stomatopod-ui` | `crates/ui` | Shared design system |
 | `stomatopod-web` | `crates/web` | Dashboard + server binary |
 | `stomatopod-www` | `crates/www` | Marketing site (SSG) |

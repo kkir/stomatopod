@@ -5,6 +5,7 @@ members = [
     "crates/ingest",
     "crates/alerts",
     "crates/api",
+    "crates/app",
     "crates/ui",
     "crates/web",
     "crates/www",

@@ -17,8 +17,8 @@ fn default_tz() -> String {
     "UTC".into()
 }
 
-/// Build a new `Site` domain object, shared by the site-creation API.
-fn build_site(
+/// A new, active source with a fresh public tracker key.
+pub fn build_site(
     org_id: Ulid,
     kind: SourceKind,
     domain: String,

@@ -29,6 +29,7 @@ server = [
     "dioxus/server",
     "dep:dioxus-server",
     "dep:stomatopod-api",
+    "dep:stomatopod-app",
     "dep:stomatopod-alerts",
     "dep:stomatopod-ingest",
     "dep:stomatopod-store",
@@ -63,6 +64,7 @@ chrono = { workspace = true }
 # build never pulls axum/tokio/datafusion.
 dioxus-server = { version = "0.7.9", optional = true }
 stomatopod-api = { path = "../api", optional = true }
+stomatopod-app = { path = "../app", optional = true }
 stomatopod-alerts = { path = "../alerts", optional = true }
 stomatopod-ingest = { path = "../ingest", optional = true }
 stomatopod-store = { path = "../store", optional = true }

@@ -5,3 +5,4 @@ target
 data
 tests
 specs
+crates/app/web/node_modules

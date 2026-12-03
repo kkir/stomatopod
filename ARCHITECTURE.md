@@ -19,6 +19,8 @@ stomatopod-core              domain, traits, query DTOs, errors, config
                      │
                      └─ stomatopod-api    axum REST, auth middleware, state, digest, openapi
                             │
+                            ├─ stomatopod-app   Topcoat console at /console (pages read AppState)
+                            │
                             └─ stomatopod-web   Dioxus dashboard + `stomatopod` serve binary
                                    │
                                    └─ stomatopod-ui   shared components + theme CSS
@@ -36,7 +38,8 @@ bin/stoma, bin/seed          CLI and demo seeder
 | `stomatopod-alerts` | Analytics alert evaluation and delivery |
 | `stomatopod-api` | HTTP API and appliance auth (no Dioxus) |
 | `stomatopod-ui` | Shared presentational Dioxus components and brand CSS |
-| `stomatopod-web` | Dashboard UI and process wiring |
+| `stomatopod-app` | Topcoat console: server-rendered pages, SVG charts, one UI SDK web component |
+| `stomatopod-web` | Dashboard UI and process wiring; mounts `stomatopod-app` |
 | `stomatopod-www` | Static marketing site (Dioxus SSG) |
 
 ## Data model
