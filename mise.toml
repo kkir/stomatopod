@@ -1,7 +1,7 @@
 [tools]
 "cargo:cargo-nextest" = "latest"
 "cargo:cargo-watch" = "latest"
-"cargo:dioxus-cli" = "0.7.9"
+"cargo:dioxus-cli" = "0.7.9" # marketing site (crates/www) only
 rust = "stable"
 
 [tasks."config:init"]
@@ -34,23 +34,17 @@ exit 1
 """
 
 [tasks.dev]
-description = "Run the Dioxus dev server (dx serve): builds the wasm client + server, compiles Tailwind, and hot-reloads on change."
+description = "Run the server on :8080 with the Topcoat console at / (bundles console assets on first start)."
 depends = ["config:check"]
-run = """
-CONFIG="$PWD/stomatopod.toml"
-cd crates/web && dx serve --platform web @server --args="--config $CONFIG serve"
-"""
+run = "cargo run --bin stomatopod -- --config stomatopod.toml serve"
 
 [tasks.seed]
 description = "Seed the running dev server with demo analytics traffic (pageviews + custom events)"
 run = "cargo run -q -p stomatopod-seed --"
 
 [tasks."dev:watch"]
-description = "Run the dev server with file watching (rebuild the client separately via `mise run ui:build`)"
-run = """
-DIOXUS_PUBLIC_PATH="$PWD/target/dx/stomatopod/debug/web/public" \
-  cargo watch -x 'run --bin stomatopod -- --config stomatopod.toml serve'
-"""
+description = "Run the dev server and restart it on source changes"
+run = "cargo watch -x 'run --bin stomatopod -- --config stomatopod.toml serve'"
 
 [tasks.fmt]
 description = "Check Rust formatting"
@@ -81,14 +75,6 @@ description = "Run formatting, lint, and tests"
 depends = ["fmt", "lint", "test"]
 run = "echo 'All checks complete'"
 
-[tasks."ui:build"]
-description = "Build the Dioxus fullstack app (debug): wasm client + server binary into target/dx/stomatopod/debug/web"
-run = "cd crates/web && dx build --platform web"
-
-[tasks."ui:bundle"]
-description = "Release build of the fullstack app into target/dx/stomatopod/release/web ({server, public/})"
-run = "cd crates/web && dx build --platform web --release"
-
 [tasks."www:serve"]
 description = "Dev-serve the marketing site (Dioxus fullstack + hot reload)"
 run = "cd crates/www && dx serve --platform web"
@@ -112,10 +98,11 @@ npx playwright install chromium
 
 [tasks.e2e]
 description = "Run Playwright end-to-end tests"
-# `ui:build` produces the wasm client bundle the SSR server hydrates against
-# (playwright.config.ts points DIOXUS_PUBLIC_PATH at it).
-depends = ["e2e:install", "ui:build"]
-run = "npm --prefix tests/e2e test"
+depends = ["e2e:install"]
+run = """
+cargo build -p stomatopod-web --bin stomatopod
+STOMATOPOD_BIN="$PWD/target/debug/stomatopod" npm --prefix tests/e2e test
+"""
 
 [tasks."bench:memory"]
 description = "Release-mode RSS + ingest RPS ladder (idle, warm, ~10/100/1000 RPS)"

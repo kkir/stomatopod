@@ -1,20 +1,18 @@
 # Shared toolchain base. This layer only busts when the toolchain block below
 # changes, so the GHA layer cache restores it (and everything it installs)
-# across CI runs instead of reinstalling. `dx` and cargo-chef come from
-# cargo-binstall as prebuilt releases (seconds) rather than compiling from
-# source (minutes, the old `cargo install dioxus-cli` cost).
+# across CI runs instead of reinstalling. cargo-chef comes from
+# cargo-binstall as a prebuilt release (seconds) rather than compiling from
+# source.
 #
-# trixie (not bookworm): the prebuilt `dx` release links against glibc 2.39,
-# which bookworm (2.36) lacks. Keep the runtime image on the same suite so the
-# server binary's glibc requirement is satisfied there too.
+# Keep the runtime image on the same Debian suite (trixie) so the server
+# binary's glibc requirement is satisfied there too.
 FROM rust:1-trixie AS chef
 
 WORKDIR /app
 
-RUN rustup target add wasm32-unknown-unknown \
-    && curl -L --proto '=https' --tlsv1.2 -sSf \
+RUN curl -L --proto '=https' --tlsv1.2 -sSf \
         https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
-    && cargo binstall cargo-chef dioxus-cli@0.7.9 --locked --no-confirm
+    && cargo binstall cargo-chef --locked --no-confirm
 
 # Capture the dependency graph. This stage sees the full source but its only
 # output is recipe.json, so it busts only when Cargo.toml/Cargo.lock change —
@@ -27,29 +25,23 @@ FROM chef AS builder
 
 # The release profile (thin LTO, codegen-units=1) lives in .cargo/config.toml;
 # it must be present during `cook` so the cached dependency artifacts share the
-# fingerprint dx's build expects, otherwise they'd recompile.
+# fingerprint the final build expects, otherwise they'd recompile.
 COPY .cargo .cargo
 COPY --from=planner /app/recipe.json recipe.json
 
 # Compile just the dependencies against the recipe. This heavy layer (datafusion,
-# arrow, parquet, sqlx, ...) is keyed on the recipe, so app-only changes reuse it
-# from the GHA cache and skip straight to compiling our own crates.
-# Native only: cooking the whole workspace for wasm32 would try to build
-# datafusion for wasm and fail; the wasm client's own deps are small and compile
-# during `dx build` below.
+# arrow, parquet, ...) is keyed on the recipe, so app-only changes reuse it from
+# the GHA cache and skip straight to compiling our own crates.
 RUN cargo chef cook --release --recipe-path recipe.json
 
 COPY . .
 
-# One command builds the whole fullstack app: the wasm client (hydration
-# bundle) and the native server binary that SSRs it. dx arranges the output as
-# `.../web/{server, public/}` — the server binary next to its static assets.
-RUN cd crates/web && dx build --platform web --release
+RUN cargo build --release -p stomatopod-web --bin stomatopod
 
-# The Topcoat console at /console serves its stylesheet and scripts from a
-# bundle that the binary writes out of its own build, while the source files
-# it references still exist.
-RUN target/dx/stomatopod/release/web/server bundle-assets --out /app/console-assets
+# The console serves its stylesheet and scripts from a bundle that the binary
+# writes out of its own build, while the source files it references still
+# exist.
+RUN target/release/stomatopod bundle-assets --out /app/console-assets
 
 FROM debian:trixie-slim AS runtime
 
@@ -62,11 +54,8 @@ RUN groupadd --system stomatopod \
 
 WORKDIR /app
 
-# The server binary and the client bundle it renders/serves. `DIOXUS_PUBLIC_PATH`
-# points the server at the bundle (index.html + hashed wasm/JS/CSS assets).
-COPY --from=builder /app/target/dx/stomatopod/release/web/server /usr/local/bin/stomatopod
-COPY --from=builder /app/target/dx/stomatopod/release/web/public /app/public
-ENV DIOXUS_PUBLIC_PATH=/app/public
+# The server binary and the console's static files.
+COPY --from=builder /app/target/release/stomatopod /usr/local/bin/stomatopod
 COPY --from=builder /app/console-assets /app/console-assets
 ENV STOMATOPOD_CONSOLE_ASSETS=/app/console-assets
 

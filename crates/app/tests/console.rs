@@ -13,7 +13,7 @@ use tower::ServiceExt;
 
 use stomatopod_api::{
     digest::ChannelNotifier,
-    middleware::auth::Principal,
+    middleware::auth::{Principal, SESSION_COOKIE, sign_session_bound},
     state::{ApiKeyCacheEntry, AppState},
 };
 use stomatopod_core::{
@@ -22,7 +22,7 @@ use stomatopod_core::{
         api_key::{ApiKey, ApiKeyScope},
         event::{DeviceType, Event, EventKind},
         metric::MetricPoint,
-        org::{Organization, Plan},
+        org::{Organization, Plan, User, UserRole},
         site::{Site, SourceKind},
     },
 };
@@ -46,6 +46,8 @@ fn assets() -> AssetBundle {
 pub struct Ctx {
     pub state: Arc<AppState>,
     pub org: Organization,
+    /// The owner's session cookie (some API handlers need the user).
+    pub cookie: String,
     _dir: tempfile::TempDir,
 }
 
@@ -90,9 +92,20 @@ pub async fn setup() -> Ctx {
         created_at: chrono::Utc::now(),
     };
     state.meta.create_org(&org).await.unwrap();
+    let user = User {
+        id: Ulid::new(),
+        org_id: org.id,
+        email: "owner@example.test".into(),
+        password_hash: "not-a-real-hash".into(),
+        role: UserRole::Owner,
+        created_at: chrono::Utc::now(),
+    };
+    state.meta.create_user(&user).await.unwrap();
+    let token = sign_session_bound("test", &user.id.to_string(), 3600, &user.password_hash);
     Ctx {
         state,
         org,
+        cookie: format!("{SESSION_COOKIE}={token}"),
         _dir: dir,
     }
 }
@@ -125,6 +138,8 @@ pub async fn send(ctx: &Ctx, req: Request<String>, principal: Option<Principal>)
     let mut req = req;
     if let Some(p) = principal {
         req.extensions_mut().insert(p);
+        req.headers_mut()
+            .insert(http::header::COOKIE, ctx.cookie.parse().unwrap());
     }
     let svc = stomatopod_app::service(ctx.state.clone(), assets());
     let resp = svc.oneshot(req).await.unwrap();
@@ -246,7 +261,7 @@ async fn sources_page_lists_sources_and_links_stylesheet() {
     let ctx = setup().await;
     add_source(&ctx, "Pump telemetry", SourceKind::Http).await;
     add_source(&ctx, "Marketing site", SourceKind::Web).await;
-    let (status, html) = get(&ctx, "/console").await;
+    let (status, html) = get(&ctx, "/").await;
     assert_eq!(status, StatusCode::OK, "{html}");
     let a = html.find("Marketing site").unwrap();
     let b = html.find("Pump telemetry").unwrap();
@@ -264,14 +279,14 @@ async fn sources_page_lists_sources_and_links_stylesheet() {
 #[tokio::test]
 async fn unknown_source_is_404() {
     let ctx = setup().await;
-    let (status, _) = get(&ctx, &format!("/console/{}", Ulid::new())).await;
+    let (status, _) = get(&ctx, &format!("/sites/{}", Ulid::new())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn only_dashboard_users_get_in() {
     let ctx = setup().await;
-    let req = || Request::get("/console").body(String::new()).unwrap();
+    let req = || Request::get("/").body(String::new()).unwrap();
     let r = send(&ctx, req(), None).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let key = Principal::ApiKey {
@@ -289,7 +304,7 @@ async fn add_source_opens_it_and_checks_input() {
     let ctx = setup().await;
     let r = post(
         &ctx,
-        "/console",
+        "/",
         &[("name", "Pumps"), ("kind", "http"), ("domain", "")],
     )
     .await;
@@ -297,20 +312,20 @@ async fn add_source_opens_it_and_checks_input() {
     let sources = ctx.state.meta.list_sites(ctx.org.id).await.unwrap();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].kind, SourceKind::Http);
-    assert_eq!(r.location.unwrap(), format!("/console/{}", sources[0].id));
+    assert_eq!(r.location.unwrap(), format!("/sites/{}", sources[0].id));
 
     let r = post(
         &ctx,
-        "/console",
+        "/",
         &[("name", "Site"), ("kind", "web"), ("domain", " ")],
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.body.contains("Web sources need a domain."), "{}", r.body);
     assert!(r.body.contains(r#"value="Site""#), "keeps what was typed");
-    let r = post(&ctx, "/console", &[("name", " "), ("kind", "http")]).await;
+    let r = post(&ctx, "/", &[("name", " "), ("kind", "http")]).await;
     assert!(r.body.contains("Name is required."));
-    let r = post(&ctx, "/console", &[("name", "X"), ("kind", "ftp")]).await;
+    let r = post(&ctx, "/", &[("name", "X"), ("kind", "ftp")]).await;
     assert!(r.body.contains("Choose a kind."));
     assert_eq!(
         ctx.state.meta.list_sites(ctx.org.id).await.unwrap().len(),
@@ -322,7 +337,7 @@ async fn add_source_opens_it_and_checks_input() {
 async fn overview_counts_data_and_draws_an_interactive_chart() {
     let ctx = setup().await;
     let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
-    let (status, html) = get(&ctx, &format!("/console/{}", source.id)).await;
+    let (status, html) = get(&ctx, &format!("/sites/{}", source.id)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("No data yet."), "{html}");
     assert!(html.contains(r#"aria-current="page""#));
@@ -334,7 +349,7 @@ async fn overview_counts_data_and_draws_an_interactive_chart() {
         vec![point(source.id, 5, 1.0, "a")],
     )
     .await;
-    let (_, html) = get(&ctx, &format!("/console/{}", source.id)).await;
+    let (_, html) = get(&ctx, &format!("/sites/{}", source.id)).await;
     assert!(!html.contains("No data yet."));
     assert!(html.contains("<stoma-chart"), "{html}");
     assert!(html.contains(r#"count="1""#), "one day with events");
@@ -364,7 +379,7 @@ async fn metrics_page_charts_a_metric_split_by_tag() {
         ],
     )
     .await;
-    let base = format!("/console/{}/metrics", source.id);
+    let base = format!("/sites/{}/metrics", source.id);
     let (status, html) = get(&ctx, &base).await;
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(
@@ -393,7 +408,7 @@ async fn metrics_page_charts_a_metric_split_by_tag() {
 async fn sql_page_runs_queries_and_reports_errors() {
     let ctx = setup().await;
     let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
-    let base = format!("/console/{}/sql", source.id);
+    let base = format!("/sites/{}/sql", source.id);
     let (status, html) = get(&ctx, &base).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("FROM events"), "shows an example: {html}");
@@ -419,7 +434,7 @@ async fn sql_page_runs_queries_and_reports_errors() {
 async fn saved_queries_save_load_and_delete() {
     let ctx = setup().await;
     let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
-    let base = format!("/console/{}/sql", source.id);
+    let base = format!("/sites/{}/sql", source.id);
 
     let r = post(
         &ctx,
@@ -479,7 +494,7 @@ async fn saved_queries_save_load_and_delete() {
 async fn events_page_lists_recent_events_by_name() {
     let ctx = setup().await;
     let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
-    let base = format!("/console/{}/events", source.id);
+    let base = format!("/sites/{}/events", source.id);
     let (_, html) = get(&ctx, &base).await;
     assert!(html.contains("No events yet."), "{html}");
 
@@ -509,7 +524,7 @@ async fn keys_show_the_secret_once_and_revoke_evicts_the_cache() {
     let ctx = setup().await;
     let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
     let other = add_source(&ctx, "Other", SourceKind::Http).await;
-    let base = format!("/console/{}/keys", source.id);
+    let base = format!("/sites/{}/keys", source.id);
 
     let r = post(
         &ctx,
@@ -588,4 +603,319 @@ async fn keys_show_the_secret_once_and_revoke_evicts_the_cache() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].id, foreign.id);
     assert!(ctx.state.api_key_cache.is_empty(), "revoked key is evicted");
+}
+
+fn pageview(source: Ulid, path: &str, minutes_ago: i64, session: u8) -> Event {
+    let mut e = event(source, "pageview", minutes_ago);
+    e.kind = EventKind::Pageview;
+    e.url = format!("https://example.test{path}");
+    e.country_code = Some("DE".into());
+    e.utm_source = Some("newsletter".into());
+    e.session_id = [session; 16];
+    e.properties = None;
+    e
+}
+
+#[tokio::test]
+async fn web_overview_shows_traffic_filters_and_breakdowns() {
+    let ctx = setup().await;
+    let site = add_source(&ctx, "Blog", SourceKind::Web).await;
+    let base = format!("/sites/{}", site.id);
+
+    // No pageviews yet: the tracker snippet leads, with this source's key.
+    let (status, html) = get(&ctx, &base).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Start collecting"), "{html}");
+    assert!(html.contains(&site.public_key));
+    // Websites get the web analytics tabs.
+    for tab in ["Funnels", "Campaigns", "Alerts", "Settings"] {
+        assert!(html.contains(&format!(">{tab}</a>")), "{tab} tab");
+    }
+
+    seed(
+        &ctx,
+        site.id,
+        vec![
+            pageview(site.id, "/", 5, 1),
+            pageview(site.id, "/pricing", 4, 1),
+            pageview(site.id, "/", 3, 2),
+        ],
+        Vec::new(),
+    )
+    .await;
+    let (_, html) = get(&ctx, &base).await;
+    assert!(!html.contains("Start collecting"));
+    assert!(html.contains("Pageviews"));
+    assert!(html.contains("<stoma-chart"));
+    assert!(html.contains("/pricing"), "top pages list it: {html}");
+    // A breakdown row links to the filtered view; CSV links keep the range.
+    assert!(
+        html.contains(&format!(
+            r#"href="{base}?filter=url:eq:https://example.test/pricing""#
+        )),
+        "{html}"
+    );
+    assert!(html.contains(&format!("/api/v1/sites/{}/top-pages?format=csv", site.id)));
+
+    // The add-filter form folds into one filter parameter.
+    let (status, _) = get(
+        &ctx,
+        &format!("{base}?range=7d&add_field=url&add_op=eq&add_value=%2Fpricing"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (status, html) = get(&ctx, &format!("{base}?range=7d&filter=url:eq:/pricing")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Page is /pricing"), "{html}");
+    assert!(html.contains(r#"aria-label="Remove filter: Page is /pricing""#));
+
+    // Sub-tabs and comparison render.
+    let (status, html) = get(
+        &ctx,
+        &format!("{base}?pages=entry&loc=regions&tech=os&compare=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Bounce"));
+    assert!(html.contains("Pageviews, previous period"));
+
+    // Campaigns list the UTM source.
+    let (status, html) = get(&ctx, &format!("{base}/campaigns")).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("newsletter"), "{html}");
+}
+
+#[tokio::test]
+async fn funnels_create_show_and_delete() {
+    let ctx = setup().await;
+    let site = add_source(&ctx, "Shop", SourceKind::Web).await;
+    let base = format!("/sites/{}/funnels", site.id);
+    let (status, html) = get(&ctx, &base).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("None yet."));
+
+    let r = post(
+        &ctx,
+        &base,
+        &[("name", "Checkout"), ("event_0", "pageview")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("at least two steps"), "{}", r.body);
+
+    let r = post(
+        &ctx,
+        &base,
+        &[
+            ("name", "Checkout"),
+            ("event_0", "pageview"),
+            ("field_0", "url"),
+            ("op_0", "eq"),
+            ("value_0", "/"),
+            ("event_1", "pageview"),
+            ("label_1", "Pricing"),
+            ("field_1", "url"),
+            ("op_1", "eq"),
+            ("value_1", "/pricing"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let page = r.location.unwrap();
+    assert!(page.starts_with(&format!("{base}/")));
+    let (status, html) = get(&ctx, &page).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Checkout"));
+    let (_, html) = get(&ctx, &base).await;
+    assert!(html.contains("Checkout"));
+
+    let r = post(&ctx, &page, &[]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let (_, html) = get(&ctx, &base).await;
+    assert!(html.contains("None yet."));
+}
+
+#[tokio::test]
+async fn settings_destinations_and_alerts() {
+    let ctx = setup().await;
+    let site = add_source(&ctx, "Docs", SourceKind::Web).await;
+    let settings = format!("/sites/{}/settings", site.id);
+    let alerts = format!("/sites/{}/alerts", site.id);
+
+    // Alerts need a destination first.
+    let (_, html) = get(&ctx, &alerts).await;
+    assert!(html.contains("No notification destinations yet"), "{html}");
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "traffic_drop"),
+            ("threshold", "40"),
+            ("window", "60"),
+        ],
+    )
+    .await;
+    assert!(r.body.contains("notification destination"), "{}", r.body);
+
+    // A bad destination is refused with the API's reason.
+    let r = post(
+        &ctx,
+        &settings,
+        &[
+            ("intent", "channel-add"),
+            ("kind", "telegram"),
+            ("address", "123"),
+            ("secret", ""),
+        ],
+    )
+    .await;
+    assert!(r.body.contains("bot token"), "{}", r.body);
+    let r = post(
+        &ctx,
+        &settings,
+        &[
+            ("intent", "channel-add"),
+            ("kind", "telegram"),
+            ("address", "-100123"),
+            ("secret", "1:abc"),
+        ],
+    )
+    .await;
+    assert!(r.body.contains("Destination added."), "{}", r.body);
+    assert!(r.body.contains("-100123"));
+
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "traffic_drop"),
+            ("threshold", "40"),
+            ("window", "60"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (_, html) = get(&ctx, &alerts).await;
+    assert!(html.contains("Traffic drop"));
+    assert!(html.contains("40% fewer pageviews"), "{html}");
+
+    let list = ctx.state.meta.list_analytics_alerts(site.id).await.unwrap();
+    let drop = list.iter().find(|a| a.config.threshold == 40.0).unwrap();
+    let id = drop.id.to_string();
+    let r = post(
+        &ctx,
+        &alerts,
+        &[("intent", "toggle"), ("id", &id), ("enabled", "false")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let after = ctx.state.meta.list_analytics_alerts(site.id).await.unwrap();
+    assert!(!after.iter().find(|a| a.id == drop.id).unwrap().enabled);
+    let r = post(&ctx, &alerts, &[("intent", "delete"), ("id", &id)]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let after = ctx.state.meta.list_analytics_alerts(site.id).await.unwrap();
+    assert!(after.iter().all(|a| a.id != drop.id));
+
+    // Rename, then deactivate: the source leaves the list.
+    let r = post(
+        &ctx,
+        &settings,
+        &[
+            ("intent", "general"),
+            ("name", "Handbook"),
+            ("domain", "docs.example.test"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (_, html) = get(&ctx, r.location.as_deref().unwrap()).await;
+    assert!(html.contains("Saved."), "{html}");
+    assert!(html.contains(r#"value="Handbook""#));
+    assert!(
+        html.contains(">Handbook</h1>"),
+        "the header shows the new name"
+    );
+    let r = post(&ctx, &settings, &[("intent", "deactivate")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location.as_deref(), Some("/"));
+    let (_, html) = get(&ctx, "/").await;
+    assert!(!html.contains("Handbook"));
+}
+
+#[tokio::test]
+async fn other_sources_skip_web_tabs() {
+    let ctx = setup().await;
+    let source = add_source(&ctx, "Pumps", SourceKind::Http).await;
+    let (_, html) = get(&ctx, &format!("/sites/{}", source.id)).await;
+    assert!(!html.contains(">Funnels</a>"));
+    assert!(html.contains(">Settings</a>"));
+    let (status, html) = get(&ctx, &format!("/sites/{}/settings", source.id)).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("Analytics digest"));
+}
+
+#[tokio::test]
+async fn org_keys_password_and_docs() {
+    let ctx = setup().await;
+    let (status, html) = get(&ctx, "/keys").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("No keys yet."));
+
+    let r = post(&ctx, "/keys", &[("intent", "create"), ("name", "cli")]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(
+        r.body.contains("rk_"),
+        "the secret is shown once: {}",
+        r.body
+    );
+    assert!(r.body.contains("All sources"));
+    let keys = ctx.state.meta.list_api_keys(ctx.org.id).await.unwrap();
+    assert_eq!(keys.len(), 1);
+    let r = post(
+        &ctx,
+        "/keys",
+        &[("intent", "revoke"), ("id", &keys[0].id.to_string())],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert!(
+        ctx.state
+            .meta
+            .list_api_keys(ctx.org.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let r = post(
+        &ctx,
+        "/keys",
+        &[
+            ("intent", "password"),
+            ("current", "x"),
+            ("new", "long enough pw"),
+            ("confirm", "different pw"),
+        ],
+    )
+    .await;
+    assert!(r.body.contains("differ"), "{}", r.body);
+
+    let (status, html) = get(&ctx, "/docs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains(r##"href="#installing-the-browser-tracker""##),
+        "{html}"
+    );
+    assert!(html.contains("<h2"));
+
+    // `/sites` itself goes to the list.
+    let r = send(
+        &ctx,
+        Request::get("/sites").body(String::new()).unwrap(),
+        Some(Principal::Session),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
 }

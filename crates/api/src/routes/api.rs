@@ -378,7 +378,7 @@ pub async fn change_password(
     (jar.add(cookie), Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
-/// `GET /api/v1/me` — session probe so the SPA can confirm it is logged in
+/// `GET /api/v1/me` — session probe so a client can confirm it is logged in
 /// and learn who the current user is. API-key principals get a reduced view
 /// (org/site scope, no user row) since keys aren't tied to a specific user.
 #[utoipa::path(
@@ -496,8 +496,8 @@ struct TocItem {
 }
 
 /// URL-safe anchor slug from heading text: lowercase alphanumerics, other
-/// runs collapsed to single dashes. Keep in lockstep with UI deep-link
-/// constants in `ui/docs_anchors.rs`.
+/// runs collapsed to single dashes. Keep in lockstep with the console's
+/// `/docs#...` deep links (`stomatopod-app`).
 fn slugify(s: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = true; // suppress leading dash
@@ -587,75 +587,10 @@ fn render_docs() -> RenderedDocs {
 }
 
 /// `GET /api/v1/docs` — the same documentation as pulldown-cmark-rendered
-/// HTML, for the SPA to inject with `dangerous_inner_html`.
+/// HTML, for a client to embed.
 pub async fn docs_api() -> impl IntoResponse {
     let RenderedDocs { body, toc } = render_docs();
     Json(serde_json::json!({ "html": body, "toc": toc }))
-}
-
-/// Shared app stylesheet (compiled Tailwind used by both the login page and
-/// the Dioxus SPA). Resolves the hashed file under `DIOXUS_PUBLIC_PATH` /
-/// sibling release layout. Short max-age so a rebuild is picked up quickly.
-pub async fn dashboard_css() -> impl IntoResponse {
-    let body = resolve_shared_css().unwrap_or_default();
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
-        body,
-    )
-}
-
-/// Locate the newest `tailwind*.css` under the Dioxus public assets directory.
-fn resolve_shared_css() -> Option<String> {
-    let candidates = shared_css_search_dirs();
-    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    for dir in candidates {
-        let assets = dir.join("assets");
-        let Ok(entries) = std::fs::read_dir(&assets) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !(name.starts_with("tailwind") && name.ends_with(".css")) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            match &best {
-                Some((t, _)) if *t >= modified => {}
-                _ => best = Some((modified, path)),
-            }
-        }
-    }
-    best.and_then(|(_, path)| std::fs::read_to_string(path).ok())
-}
-
-fn shared_css_search_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(p) = std::env::var("DIOXUS_PUBLIC_PATH") {
-        dirs.push(std::path::PathBuf::from(p));
-    }
-    // `dx build --release` places assets next to the server binary.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.join("public"));
-            dirs.push(parent.to_path_buf());
-        }
-    }
-    // Dev fallback when running from the workspace root without env set.
-    dirs.push(std::path::PathBuf::from(
-        "target/dx/stomatopod/debug/web/public",
-    ));
-    dirs.push(std::path::PathBuf::from(
-        "target/dx/stomatopod/release/web/public",
-    ));
-    dirs
 }
 
 #[cfg(test)]
@@ -663,7 +598,7 @@ mod docs_slug_tests {
     use super::{render_docs, slugify};
     #[test]
     fn known_heading_slugs() {
-        // Must stay in sync with `stomatopod_web::ui::docs_anchors` deep links.
+        // Must stay in sync with the console's `/docs#...` deep links.
         let cases = [
             (
                 "Installing the browser tracker",
@@ -700,7 +635,7 @@ mod docs_slug_tests {
             );
         }
         // UI deep links must resolve to real anchors in the rendered HTML.
-        // Keep in sync with stomatopod_web::ui::docs_anchors.
+        // Keep in sync with the console's `/docs#...` deep links.
         for slug in ["installing-the-browser-tracker", "emitting-custom-events"] {
             assert!(
                 rendered.body.contains(&format!("id=\"{slug}\"")),

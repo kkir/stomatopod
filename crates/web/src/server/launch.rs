@@ -1,6 +1,6 @@
 //! The `stomatopod serve` command: load config, open storage, spawn the
-//! background workers, and serve the Dioxus fullstack application (SSR +
-//! hydration + static assets) merged onto the REST/ingest router.
+//! background workers, and serve the console merged onto the REST/ingest
+//! router.
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -8,7 +8,6 @@ use anyhow::Result;
 use axum::middleware::{from_fn, from_fn_with_state};
 use clap::Parser;
 use config::{Config as ConfigBuilder, Environment, File};
-use dioxus_server::{DioxusRouterExt, ServeConfig};
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
@@ -117,13 +116,24 @@ fn console_assets(data_dir: &std::path::Path) -> Option<stomatopod_app::AssetBun
     match bundled {
         Ok(b) => Some(b),
         Err(e) => {
-            tracing::warn!(
-                "console disabled: no asset bundle ({e}). Run `stomatopod bundle-assets` \
-                 where the binary was built and set STOMATOPOD_CONSOLE_ASSETS"
-            );
+            tracing::error!("could not bundle the console's assets: {e}");
             None
         }
     }
+}
+
+/// The whole HTTP app: the REST/ingest/auth router, with the console as the
+/// fallback for every other URL (its pages, and its assets under
+/// `/_topcoat`). The console sits behind the dashboard session check, which
+/// redirects to `/login` without one. Its 303s and pages never pass
+/// `build_router`'s `security_headers` layer, so the same headers are applied
+/// here: clickjacking protections plus `X-Robots-Tag: noindex, nofollow`.
+pub fn app(state: Arc<AppState>, assets: stomatopod_app::AssetBundle) -> axum::Router {
+    let console = axum::Router::new()
+        .fallback_service(stomatopod_app::service(state.clone(), assets))
+        .layer(from_fn_with_state(state.clone(), require_auth))
+        .layer(from_fn(security_headers));
+    build_router(state).merge(console)
 }
 
 async fn serve(cfg: Config) -> Result<()> {
@@ -218,43 +228,15 @@ async fn serve(cfg: Config) -> Result<()> {
         login_failures: Arc::new(DashMap::new()),
     });
 
-    // REST/ingest/auth router (no catch-all fallback).
-    let rest = build_router(state.clone());
+    let assets = console_assets(&state.config.storage.data_dir).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no console assets. Run `stomatopod bundle-assets --out <dir>` where the binary \
+             was built and set STOMATOPOD_CONSOLE_ASSETS=<dir>"
+        )
+    })?;
+    let app = app(state.clone(), assets);
 
-    // The Dioxus fullstack application: server functions, static assets, and
-    // the SSR fallback for every client-side route. `AppState` is injected as
-    // render/server-function context. The whole application is guarded by the
-    // dashboard session middleware, which redirects unauthenticated requests
-    // to `/login` before any SSR HTML or wasm is served.
-    let serve_cfg = ServeConfig::new().context(state.clone());
-    // `require_auth` 303s and SSR HTML never pass `build_router`'s
-    // `security_headers` layer, so apply the same headers here: clickjacking
-    // protections plus `X-Robots-Tag: noindex, nofollow`.
-    let dioxus_app = axum::Router::new()
-        .serve_dioxus_application(serve_cfg, crate::ui::App)
-        .layer(from_fn_with_state(state.clone(), require_auth))
-        .layer(from_fn(security_headers));
-
-    // The Topcoat console at /console (its assets, shards and procedures live
-    // under /_topcoat). Same session guard and headers as the Dioxus app.
-    let app = match console_assets(&state.config.storage.data_dir) {
-        Some(assets) => {
-            let console = stomatopod_app::service(state.clone(), assets);
-            let console = axum::Router::new()
-                .route_service(stomatopod_app::MOUNT, console.clone())
-                .route_service(
-                    &format!("{}/{{*rest}}", stomatopod_app::MOUNT),
-                    console.clone(),
-                )
-                .route_service("/_topcoat/{*rest}", console)
-                .layer(from_fn_with_state(state.clone(), require_auth))
-                .layer(from_fn(security_headers));
-            rest.merge(console).merge(dioxus_app)
-        }
-        None => rest.merge(dioxus_app),
-    };
-
-    // `dx serve` and PaaS platforms (Cloud Run, Coolify, etc.) assign the
+    // PaaS platforms (Cloud Run, Coolify, etc.) assign the
     // listen port via the PORT environment variable; honor it when present.
     // The interface follows IP if set, otherwise the configured host (which
     // defaults to 0.0.0.0). Binding must NOT fall back to loopback here: a

@@ -1,9 +1,8 @@
 //! Shared Stomatopod design system: pure presentational Dioxus components and
 //! brand CSS tokens.
 //!
-//! Used by the dashboard (`stomatopod-web`) and the marketing site
-//! (`stomatopod-www`). App-specific shells, charts, and API-bound widgets stay
-//! in those crates.
+//! Used by the marketing site (`stomatopod-www`). The dashboard is the
+//! Topcoat console in `stomatopod-app` and does not use these components.
 
 pub mod button;
 pub mod card;

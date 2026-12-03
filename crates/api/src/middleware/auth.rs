@@ -185,7 +185,7 @@ pub(crate) async fn session_still_valid(state: &AppState, claims: &SessionClaims
 
 /// 303 to `/login` with the same appliance security + noindex headers as
 /// `security_headers`. Applied here so auth redirects are covered even when
-/// this middleware sits outside `build_router`'s layer (Dioxus fallback).
+/// this middleware sits outside `build_router`'s layer (the console fallback).
 fn login_redirect() -> Response {
     let mut resp = Redirect::to("/login").into_response();
     apply_security_headers(resp.headers_mut());

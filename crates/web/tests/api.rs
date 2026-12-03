@@ -993,7 +993,7 @@ async fn logout_clears_cookie_and_redirects_to_login() {
 
 #[tokio::test]
 async fn unauthenticated_api_rejects_without_token() {
-    // Session-authenticated SPA routes are guarded outside `build_router`.
+    // Console pages are guarded outside `build_router` (see `server::app`).
     // The JSON API requires a bearer token (or session) via `require_api_auth`.
     let ctx = setup().await;
     let req = Request::builder()
@@ -1420,26 +1420,28 @@ async fn logout_redirect_is_noindex() {
     assert_security_headers(&resp);
 }
 
-/// REST router plus an auth-gated fallback, matching `launch.rs` (Dioxus
-/// behind `require_auth` + `security_headers`).
-fn make_app_with_spa_guard(
+/// This test binary's console assets, bundled once per process.
+fn console_assets() -> stomatopod_app::AssetBundle {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        stomatopod_app::bundle_assets(&exe, dir.path()).unwrap();
+        dir
+    });
+    stomatopod_app::AssetBundle::load_dir(dir.path()).unwrap()
+}
+
+/// The server's whole app, as `launch.rs` builds it: the REST router plus
+/// the console behind `require_auth` + `security_headers`.
+fn make_full_app(
     state: Arc<AppState>,
 ) -> impl tower::Service<
     Request<Body>,
     Response = axum::response::Response,
     Error = std::convert::Infallible,
 > {
-    let rest = build_router(state.clone());
-    let guarded = axum::Router::new()
-        .fallback(|| async { StatusCode::OK })
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            stomatopod_web::middleware::auth::require_auth,
-        ))
-        .layer(axum::middleware::from_fn(
-            stomatopod_web::middleware::security_headers::security_headers,
-        ));
-    rest.merge(guarded)
+    stomatopod_web::server::app(state, console_assets())
         .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))))
 }
 
@@ -1447,10 +1449,7 @@ fn make_app_with_spa_guard(
 async fn unauthenticated_app_path_redirects_with_robots_tag() {
     let ctx = setup().await;
     let req = Request::builder().uri("/").body(Body::empty()).unwrap();
-    let resp = make_app_with_spa_guard(ctx.state.clone())
-        .oneshot(req)
-        .await
-        .unwrap();
+    let resp = make_full_app(ctx.state.clone()).oneshot(req).await.unwrap();
     assert!(
         resp.status() == StatusCode::SEE_OTHER || resp.status() == StatusCode::FOUND,
         "unauthenticated / must redirect, got {}",
@@ -1462,8 +1461,8 @@ async fn unauthenticated_app_path_redirects_with_robots_tag() {
 }
 
 #[tokio::test]
-async fn crawler_files_stay_public_when_merged_with_spa_guard() {
-    // Production is `build_router` merged with the auth-gated Dioxus app.
+async fn crawler_files_stay_public_when_merged_with_console() {
+    // Production is `build_router` merged with the auth-gated console.
     // `/robots.txt` and `/sitemap.xml` must still be real public responses.
     let ctx = setup().await;
 
@@ -1471,10 +1470,7 @@ async fn crawler_files_stay_public_when_merged_with_spa_guard() {
         .uri("/robots.txt")
         .body(Body::empty())
         .unwrap();
-    let resp = make_app_with_spa_guard(ctx.state.clone())
-        .oneshot(req)
-        .await
-        .unwrap();
+    let resp = make_full_app(ctx.state.clone()).oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(resp.headers().get("location").is_none());
     let body = String::from_utf8(body_bytes(resp).await.to_vec()).unwrap();
@@ -1484,10 +1480,7 @@ async fn crawler_files_stay_public_when_merged_with_spa_guard() {
         .uri("/sitemap.xml")
         .body(Body::empty())
         .unwrap();
-    let resp = make_app_with_spa_guard(ctx.state.clone())
-        .oneshot(req)
-        .await
-        .unwrap();
+    let resp = make_full_app(ctx.state.clone()).oneshot(req).await.unwrap();
     assert!(resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::GONE);
     assert_ne!(header_str(&resp, "location"), Some("/login"));
 }

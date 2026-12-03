@@ -238,26 +238,21 @@ Or without login: `STOMATOPOD_PUBLIC_KEY='pk_…' mise run seed`.
 Knobs: `SEED_DAYS` / `--days` (default 30), `SEED_EVENTS` / `--events`
 (default 2500), `STOMATOPOD_SERVER` / `--server` (default `http://localhost:8080`).
 
-### Dashboard UI (Dioxus fullstack)
-
-The dashboard is a Dioxus 0.7 **fullstack** app in [`crates/web`](./crates/web),
-styled with Tailwind CSS v4. The same code compiles to wasm (hydrating client)
-and native (axum server + SSR).
-
-```bash
-mise run ui:build     # dx build --platform web
-mise run dev          # server on :8080 with DIOXUS_PUBLIC_PATH set
-mise run ui:bundle    # release web bundle (used by Docker)
-```
-
 ### Console (Topcoat)
 
-The new console at `/console` replaces the Dioxus dashboard page by page. It is
-a server-rendered [Topcoat](https://github.com/tokio-rs/topcoat) app in
+The console at `/` is a server-rendered [Topcoat](https://github.com/tokio-rs/topcoat) app in
 [`crates/app`](./crates/app), styled with Tailwind CSS v4 and Topcoat UI
-components, and mounted by the same server behind the same login. Pages:
-sources, and per source an overview, metric charts, a SQL explorer with saved
-queries, recent events, and API keys.
+components, and mounted by the same server behind the same login. It works
+without client-side JavaScript: every view is a URL. Pages: sources, and per
+source an overview (for websites, traffic with ranges, comparison, filters and
+breakdowns), metric charts, a SQL explorer with saved queries, recent events,
+funnels, campaigns, alerts, API keys and settings; plus organization keys,
+password change and docs. Pages call the JSON API in-process, so validation
+lives in one place.
+
+```bash
+mise run dev          # server on :8080, console at /
+```
 
 Charts are SVG rendered on the server. The one interactive piece, the chart
 readout (arrow keys or pointer), is a web component built with
@@ -294,9 +289,9 @@ mise run www:bundle
 | `stomatopod-ingest` | `crates/ingest` | Event ingest pipeline |
 | `stomatopod-alerts` | `crates/alerts` | Alert evaluation and delivery |
 | `stomatopod-api` | `crates/api` | REST API (no UI) |
-| `stomatopod-app` | `crates/app` | Topcoat console at `/console` |
-| `stomatopod-ui` | `crates/ui` | Shared design system |
-| `stomatopod-web` | `crates/web` | Dashboard + server binary |
+| `stomatopod-app` | `crates/app` | Topcoat console at `/` |
+| `stomatopod-ui` | `crates/ui` | Marketing-site design system |
+| `stomatopod-web` | `crates/web` | Server binary (API + console) |
 | `stomatopod-www` | `crates/www` | Marketing site (SSG) |
 | `stomatopod-cli` | `bin/stoma` | `stoma` query CLI |
 

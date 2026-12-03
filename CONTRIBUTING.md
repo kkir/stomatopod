@@ -25,7 +25,7 @@ export STOMATOPOD_ADMIN_EMAIL=you@example.com
 ## Daily commands
 
 ```bash
-mise run dev          # wasm client + server (dashboard on :8080)
+mise run dev          # server with the console on :8080
 mise run check        # fmt + clippy + tests
 mise run test         # Rust tests
 mise run e2e          # Playwright smoke tests

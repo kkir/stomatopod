@@ -3,13 +3,10 @@ import { expect, type APIRequestContext, type Page } from "@playwright/test";
 export const ADMIN_EMAIL = "admin@e2e.test";
 export const ADMIN_PASSWORD = "playwright-test-pw";
 
-export const UI = "";
-export const ROOT = "/";
-
 const CHROME_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-/** Log in through the SSR login form. */
+/** Log in through the login form. */
 export async function login(page: Page) {
   await page.goto("/login");
   await page.fill('input[name="email"]', ADMIN_EMAIL);
@@ -18,12 +15,10 @@ export async function login(page: Page) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
-/** Wait for WASM hydration before interacting with the SPA. */
-export async function waitForSpa(page: Page) {
-  await expect(page.locator(".side-nav")).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator("[data-hydrated='true']")).toBeAttached({
-    timeout: 20_000,
-  });
+/** No error page, and no API failure rendered into the page. */
+export async function expectNoError(page: Page) {
+  await expect(page.locator("body")).not.toContainText("API returned");
+  await expect(page.locator("body")).not.toContainText("Internal Server Error");
 }
 
 export type CreatedSite = {
@@ -33,7 +28,7 @@ export type CreatedSite = {
   public_key: string;
 };
 
-/** Create a site via the JSON API using the browser session cookie. */
+/** Create a website source via the JSON API using the browser session cookie. */
 export async function createSite(
   page: Page,
   name: string,
@@ -50,21 +45,6 @@ export async function createSite(
     name: body.name as string,
     public_key: body.public_key as string,
   };
-}
-
-/**
- * Fill a Settings "NoAutofillInput" field (readonly until focused).
- */
-export async function fillNoAutofill(
-  page: Page,
-  placeholder: string,
-  value: string,
-) {
-  const input = page.getByPlaceholder(placeholder);
-  await expect(input).toBeVisible();
-  await input.click();
-  await expect(input).not.toHaveAttribute("readonly");
-  await input.fill(value);
 }
 
 /** POST a browser-like pageview (or custom event) into the live e2e server. */

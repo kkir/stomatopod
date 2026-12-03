@@ -33,8 +33,7 @@ ADMIN_EMAIL="${STOMATOPOD_ADMIN_EMAIL:-admin@bench.test}"
 ADMIN_PASSWORD="${STOMATOPOD_ADMIN_PASSWORD:-bench-admin-pw-ok}"
 AUTH_SECRET="${STOMATOPOD_AUTH__SECRET_KEY:-bench-memory-secret-key-32b}"
 
-SERVER_BIN="${STOMATOPOD_BIN:-$ROOT/target/dx/stomatopod/release/web/server}"
-PUBLIC_PATH="${DIOXUS_PUBLIC_PATH:-$ROOT/target/dx/stomatopod/release/web/public}"
+SERVER_BIN="${STOMATOPOD_BIN:-$ROOT/target/release/stomatopod}"
 SEED_BIN="${SEED_BIN:-}"
 
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -66,16 +65,15 @@ echo "    host: $HOST_OS $HOST_ARCH / $HOST_CPU"
 # Ensure release server + seed binary
 # ---------------------------------------------------------------------------
 ensure_server() {
-  if [[ -x "$SERVER_BIN" && -d "$PUBLIC_PATH" && "${BENCH_REBUILD:-0}" != "1" ]]; then
+  if [[ -x "$SERVER_BIN" && "${BENCH_REBUILD:-0}" != "1" ]]; then
     echo "    using server: $SERVER_BIN"
     return
   fi
-  echo "    building release fullstack app (ui:bundle)…"
-  mise run ui:bundle
-  SERVER_BIN="$ROOT/target/dx/stomatopod/release/web/server"
-  PUBLIC_PATH="$ROOT/target/dx/stomatopod/release/web/public"
+  echo "    building release server…"
+  cargo build --release -p stomatopod-web --bin stomatopod
+  SERVER_BIN="$ROOT/target/release/stomatopod"
   if [[ ! -x "$SERVER_BIN" ]]; then
-    echo "error: release server not found at $SERVER_BIN after ui:bundle" >&2
+    echo "error: release server not found at $SERVER_BIN after cargo build" >&2
     exit 1
   fi
 }
@@ -203,7 +201,6 @@ max_events_per_request = 10
 EOF
 
 echo "    starting server on $BASE …"
-export DIOXUS_PUBLIC_PATH="$PUBLIC_PATH"
 export STOMATOPOD_ADMIN_EMAIL="$ADMIN_EMAIL"
 export STOMATOPOD_ADMIN_PASSWORD="$ADMIN_PASSWORD"
 # First-boot bootstrap reads these env vars.
