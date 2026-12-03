@@ -1,18 +1,33 @@
-//! `/console`: the shell layout and the sources list.
+//! `/`: the console's shell layout and the sources list.
+//!
+//! This module is the root of the router: `sites/{source_id}/...` holds the
+//! per-source pages, `keys` the organization's API keys and password, and
+//! `docs` the bundled documentation.
 
 use serde::Deserialize;
-use stomatopod_api::routes::sites::build_site;
-use stomatopod_core::domain::site::{Site, SourceKind};
+use stomatopod_api::{middleware::auth::Principal, routes::sites::build_site};
+use stomatopod_core::{
+    domain::site::{Site, SourceKind},
+    query::pageviews::TimeRange,
+};
 use topcoat::{
     Result,
     context::Cx,
-    router::{Slot, content::Form, error::see_other, layout, page},
+    router::{
+        Body, Next, RouterBuilder, Slot,
+        content::Form,
+        error::{forbidden, see_other},
+        layer, layout, module_router, page, request,
+        response::Response,
+    },
     tailwind,
     view::{View, attributes, component, view},
 };
 use ulid::Ulid;
 
 use crate::{
+    analytics::{Delta, sparkline, stat, thousands},
+    api::{self, types::PageviewsResult},
     components::{
         button::button,
         card::{card, card_content, card_description, card_header, card_title},
@@ -20,12 +35,44 @@ use crate::{
         label::label,
     },
     data,
+    query::series::fill_time_buckets,
 };
 
-pub mod source_id;
+pub mod docs;
+pub mod keys;
+pub mod sites;
+
+use sites::source_id;
+
+/// The console's routes, rooted at `/`.
+pub fn routes() -> RouterBuilder {
+    module_router!()
+}
+
+/// Only dashboard users may use the console. The axum auth middleware records
+/// who it admitted as a [`Principal`] request extension; a request without
+/// one never passed it, and API keys are never dashboard users.
+#[layer]
+async fn dashboard_only(cx: &Cx, body: Body, next: Next<'_>) -> Result<Response> {
+    match request::extensions(cx).get::<Principal>() {
+        Some(p) if p.is_dashboard() => next.run(cx, body).await,
+        _ => Err(forbidden().into()),
+    }
+}
+
+/// Main navigation: `(href, label)`.
+const NAV: [(&str, &str); 3] = [("/", "Sources"), ("/keys", "API keys"), ("/docs", "Docs")];
 
 #[layout]
 async fn shell(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
+    // The nav item whose section holds this page.
+    let path = request::uri(cx).path();
+    let section = NAV
+        .iter()
+        .rev()
+        .map(|(href, _)| *href)
+        .find(|href| *href == "/" || path == *href || path.starts_with(&format!("{href}/")))
+        .unwrap_or("/");
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -41,16 +88,22 @@ async fn shell(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
             <body class="min-h-screen">
                 <header class="border-b border-border">
                     <div class="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
-                        <a href=(crate::MOUNT) class="font-semibold tracking-tight">
-                            "Stomatopod"
-                        </a>
+                        <a href="/" class="font-semibold tracking-tight">"Stomatopod"</a>
                         <nav
                             class="flex gap-4 text-sm text-muted-foreground"
                             aria-label="Main"
                         >
-                            <a href=(crate::MOUNT) class="hover:text-foreground">
-                                "Sources"
-                            </a>
+                            for (href, label) in NAV {
+                                <a
+                                    href=(href)
+                                    class="hover:text-foreground aria-[current=page]:text-foreground"
+                                    if section == href {
+                                        aria-current="page"
+                                    }
+                                >
+                                    (label)
+                                </a>
+                            }
                         </nav>
                         <form method="post" action="/logout" class="ml-auto">
                             <button
@@ -144,6 +197,7 @@ async fn sources_view(cx: &Cx, form: NewSource, error: Option<&'static str>) -> 
                             class="block rounded-xl focus-visible:outline-2 focus-visible:outline-ring"
                         >
                             card(
+                                attrs: attributes! { class="h-full" },
                                 card_header(
                                     card_title((&s.name))
                                     card_description(
@@ -154,6 +208,7 @@ async fn sources_view(cx: &Cx, form: NewSource, error: Option<&'static str>) -> 
                                         }
                                     )
                                 )
+                                card_content(source_summary(site: s.clone()))
                             )
                         </a>
                     </li>
@@ -223,6 +278,67 @@ async fn sources_view(cx: &Cx, form: NewSource, error: Option<&'static str>) -> 
                     </form>
                 )
             )
+        </div>
+    })
+}
+
+/// The last seven days of a source at a glance: traffic for websites,
+/// volume for everything else.
+#[component]
+async fn source_summary(cx: &Cx, site: Site) -> Result<impl View> {
+    let mut stats: Vec<(&'static str, String, Option<Delta>)> = Vec::new();
+    let mut spark = Vec::new();
+    if site.kind == SourceKind::Web {
+        let pv: PageviewsResult = api::get(
+            cx,
+            &format!("/api/v1/sites/{}/pageviews?range=7d&compare=1", site.id),
+        )
+        .await?;
+        let prev = pv.comparison.as_deref();
+        stats.push((
+            "Pageviews",
+            thousands(pv.total_pageviews),
+            prev.and_then(|p| Delta::between(pv.total_pageviews, p.total_pageviews)),
+        ));
+        stats.push((
+            "Sessions",
+            thousands(pv.total_sessions),
+            prev.and_then(|p| Delta::between(pv.total_sessions, p.total_sessions)),
+        ));
+        spark = fill_time_buckets(&pv.buckets, &TimeRange::from_label("7d"))
+            .iter()
+            .map(|b| b.pageviews as f64)
+            .collect();
+    } else {
+        let week = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let r = data::sql(
+            cx,
+            site.id,
+            &format!(
+                "SELECT (SELECT count(*) FROM events WHERE timestamp >= '{week}') AS e, \
+                 (SELECT count(*) FROM metrics WHERE timestamp >= '{week}') AS p"
+            ),
+            1,
+        )
+        .await?;
+        let n = |k: &str| {
+            r.rows
+                .first()
+                .and_then(|row| row.get(k)?.as_u64())
+                .unwrap_or(0)
+        };
+        stats.push(("Events", thousands(n("e")), None));
+        stats.push(("Metric points", thousands(n("p")), None));
+    }
+    Ok(view! {
+        <div class="grid grid-cols-2 gap-3">
+            for (label, value, delta) in stats {
+                stat(label: label.to_string(), value: value, delta: delta)
+            }
+        </div>
+        <div class="mt-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            "Last 7 days"
+            sparkline(points: spark)
         </div>
     })
 }

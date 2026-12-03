@@ -1,8 +1,5 @@
 /target
 /data
-# `mise dev` runs `dx serve` from crates/web, so the embedded store's relative
-# `data_dir = "./data"` lands here instead of at the repo root.
-/crates/web/data
 *.mmdb
 stomatopod.toml
 !tests/e2e/stomatopod.toml
@@ -10,12 +7,8 @@ stomatopod.toml
 *.log
 node_modules/
 assets/dist/
-# Dioxus fullstack build output (client bundle + server binary), rebuilt in CI /
-# Docker via `dx build --platform web`. Covered by `/target` above but called
-# out here for clarity.
+# Marketing-site build output (`dx build` in crates/www). Covered by `/target`.
 /target/dx/
-# Compiled Tailwind output, regenerated from tailwind.css by
-# `dx serve`/`dx build`. The source is tracked; this artifact is not.
-/crates/web/assets/tailwind.css
+# Compiled Tailwind output for the marketing site.
 /crates/www/assets/tailwind.css
 .DS_Store

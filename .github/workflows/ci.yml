@@ -29,14 +29,15 @@ jobs:
       - name: Cache cargo + build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # `asset!("/assets/tailwind.css")` requires the file to exist at compile
-      # time. It's a `dx`-generated artifact (untracked), and plain `cargo`
-      # doesn't run `dx`, so create an empty placeholder: the CSS content is
-      # irrelevant to clippy/test, only the file's presence is checked.
-      - name: Create Tailwind placeholders
+      # The marketing site's `asset!("/assets/tailwind.css")` requires the file
+      # to exist at compile time. It's a `dx`-generated artifact (untracked),
+      # and plain `cargo` doesn't run `dx`, so create an empty placeholder: the
+      # CSS content is irrelevant to clippy/test, only the file's presence is
+      # checked.
+      - name: Create Tailwind placeholder
         run: |
-          mkdir -p crates/web/assets crates/www/assets
-          touch crates/web/assets/tailwind.css crates/www/assets/tailwind.css
+          mkdir -p crates/www/assets
+          touch crates/www/assets/tailwind.css
 
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -59,10 +60,10 @@ jobs:
 
       # See the check job: `asset!` needs the file present; content is irrelevant
       # to tests, and plain `cargo` doesn't run `dx` to generate it.
-      - name: Create Tailwind placeholders
+      - name: Create Tailwind placeholder
         run: |
-          mkdir -p crates/web/assets crates/www/assets
-          touch crates/web/assets/tailwind.css crates/www/assets/tailwind.css
+          mkdir -p crates/www/assets
+          touch crates/www/assets/tailwind.css
 
       - name: cargo test --all
         run: cargo test --all --all-features
@@ -133,7 +134,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Persist BuildKit layer cache in the GitHub Actions cache across runs.
-          # mode=max caches intermediate stages too (chef `cook`, dx install), so
+          # mode=max caches intermediate stages too (chef install and `cook`), so
           # unchanged dependency layers are restored instead of recompiled.
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -143,20 +144,15 @@ jobs:
     # Pinned: ubuntu-latest moved to 26.04, which the pinned Playwright
     # release cannot install browsers for. Bump together with Playwright.
     runs-on: ubuntu-24.04
-    # Clippy is the cheap fast-fail gate; the e2e build (wasm + server) is the
-    # long pole, so run it in parallel with `test` rather than waiting on it.
+    # Clippy is the cheap fast-fail gate; the e2e build is the long pole, so
+    # run it in parallel with `test` rather than waiting on it.
     needs: [check]
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
 
-      # Distinct cache from the native-only jobs: `dx build` compiles the whole
-      # dependency graph a second time for wasm32, and rust-cache persists those
-      # artifacts here (the bulk of the build time).
       - name: Cache cargo + build artifacts
         uses: Swatinem/rust-cache@v2
 
@@ -168,24 +164,10 @@ jobs:
           cache-dependency-path: |
             tests/e2e/package-lock.json
 
-      - name: Install cargo-binstall
-        uses: cargo-bins/cargo-binstall@main
-
-      # `--force`: rust-cache can restore binstall's `.crates.toml` metadata
-      # ("already installed") without the actual `dx` binary, leaving
-      # `dx: command not found`. Forcing the install always materializes the
-      # binary; binstall pulls a prebuilt release, so it stays fast.
-      - name: Install Dioxus CLI
-        run: cargo binstall dioxus-cli@0.7.9 --locked --no-confirm --force
-
-      # The Dioxus fullstack server SSRs + hydrates against the wasm client
-      # bundle, so a plain `cargo build` binary panics for lack of the public
-      # dir. `dx build` produces both the server binary and its `public/` assets
-      # under target/dx/stomatopod/debug/web/ (playwright.config.ts defaults
-      # DIOXUS_PUBLIC_PATH there).
-      - name: Build fullstack app (server + wasm client bundle)
-        run: dx build --platform web
-        working-directory: crates/web
+      # The server bundles the console's assets into its data directory at
+      # startup, so the plain binary is all the tests need.
+      - name: Build server
+        run: cargo build -p stomatopod-web --bin stomatopod
 
       - name: Install E2E npm dependencies (Playwright)
         run: npm ci
@@ -209,7 +191,7 @@ jobs:
         working-directory: tests/e2e
         env:
           CI: "true"
-          STOMATOPOD_BIN: ${{ github.workspace }}/target/dx/stomatopod/debug/web/server
+          STOMATOPOD_BIN: ${{ github.workspace }}/target/debug/stomatopod
           STOMATOPOD_ADMIN_EMAIL: admin@e2e.test
           STOMATOPOD_ADMIN_PASSWORD: playwright-test-pw
 

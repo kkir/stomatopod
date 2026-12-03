@@ -1,52 +1,41 @@
-//! The Stomatopod console: a server-rendered [Topcoat](https://github.com/tokio-rs/topcoat)
-//! app mounted under `/console`.
+//! The Stomatopod console: the server-rendered [Topcoat](https://github.com/tokio-rs/topcoat)
+//! dashboard, served at `/`.
 //!
-//! Pages read storage directly through [`AppState`]; there is no client-side
-//! API layer. The surrounding axum server checks the dashboard session on
-//! every console URL (pages and assets under `/_topcoat`) and redirects to
-//! `/login` without one; [`dashboard_only`] refuses anything that didn't pass
-//! that check, so the console can't be mounted without it by mistake.
+//! Pages read storage directly through [`AppState`]. Where the JSON API
+//! already owns the rules (validation, defaults, side effects such as
+//! starter alerts), pages call its handlers in-process through [`api`]
+//! instead of duplicating them. There is no client-side data layer.
+//!
+//! The surrounding axum server checks the dashboard session on every console
+//! URL (pages and assets under `/_topcoat`) and redirects to `/login` without
+//! one; `console::dashboard_only` refuses anything that didn't pass that
+//! check, so the console can't be mounted without it by mistake.
 
 use std::{path::Path, sync::Arc};
 
-use stomatopod_api::{middleware::auth::Principal, state::AppState};
+use stomatopod_api::state::AppState;
 use topcoat::{
-    Result,
     asset::{Bundler, BundlerConfig, RouterBuilderAssetExt},
-    context::Cx,
-    router::{
-        Body, Next, Router, RouterBuilderDiscoverExt, error::forbidden, layer, module_router,
-        request, response::Response, tower::TowerService,
-    },
+    router::{Router, RouterBuilderDiscoverExt, tower::TowerService},
     runtime::RuntimeLayer,
 };
 
 pub use topcoat::asset::AssetBundle;
 
+mod analytics;
+mod api;
 mod chart;
 mod components;
 mod console;
 mod data;
-
-/// Where the console is mounted; every page URL starts with this.
-pub const MOUNT: &str = "/console";
-
-/// Only dashboard users may use the console. The axum auth middleware records
-/// who it admitted as a [`Principal`] request extension; a request without
-/// one never passed it, and API keys are never dashboard users.
-#[layer]
-async fn dashboard_only(cx: &Cx, body: Body, next: Next<'_>) -> Result<Response> {
-    match request::extensions(cx).get::<Principal>() {
-        Some(p) if p.is_dashboard() => next.run(cx, body).await,
-        _ => Err(forbidden().into()),
-    }
-}
+mod query;
 
 /// Build the console router. `assets` must come from [`bundle_assets`] run on
 /// the same binary.
 pub fn router(state: Arc<AppState>, assets: AssetBundle) -> Router {
-    module_router!()
+    console::routes()
         .discover()
+        .with(api::Api::new(state.clone()))
         .with(state)
         .assets(assets)
         .layer(RuntimeLayer::new())

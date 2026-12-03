@@ -8,7 +8,7 @@ const ADMIN_PASSWORD = "playwright-test-pw";
 
 test("login page renders with correct title and form", async ({ page }) => {
   await page.goto("/login");
-  await expect(page).toHaveTitle(/Login.*Stomatopod/i);
+  await expect(page).toHaveTitle(/Sign in.*Stomatopod/i);
   await expect(page.locator('input[name="email"]')).toBeVisible();
   await expect(page.locator('input[name="password"]')).toBeVisible();
   await expect(page.getByRole("button", { name: /sign in/i })).toBeVisible();
@@ -20,10 +20,7 @@ test("invalid credentials show an error message", async ({ page }) => {
   await page.fill('input[name="password"]', "definitely-wrong-password");
   await page.click('button[type="submit"]');
 
-  await expect(page.locator(".auth-error")).toBeVisible();
-  await expect(page.locator(".auth-error")).toContainText(
-    /invalid credentials/i,
-  );
+  await expect(page.getByRole("alert")).toContainText(/invalid credentials/i);
   // Should stay on the login page.
   await expect(page).toHaveURL(/\/login/);
 });
@@ -34,12 +31,10 @@ test("successful login redirects to the dashboard", async ({ page }) => {
   await page.fill('input[name="password"]', ADMIN_PASSWORD);
   await page.click('button[type="submit"]');
 
-  // After a successful login the server redirects to the dashboard root (`/`).
-  // With no sites configured the index page shows the "Your Sites" list.
+  // After a successful login the server redirects to the console at `/`.
   await expect(page).not.toHaveURL(/\/login/);
   await expect(page).toHaveURL(/\/$/);
-  // The page should not show the error class.
-  await expect(page.locator(".error")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
 });
 
 // ---- Root redirect ----
@@ -51,8 +46,10 @@ test("/ redirects to /login without auth", async ({ page }) => {
 
 // ---- Dashboard (requires auth) ----
 
-test("unauthenticated visit to /app redirects to login", async ({ page }) => {
-  await page.goto("/app");
+test("unauthenticated visit to a console page redirects to login", async ({
+  page,
+}) => {
+  await page.goto("/keys");
   await expect(page).toHaveURL(/\/login/);
 });
 
@@ -111,12 +108,11 @@ test("logged-in user can access the sites list page", async ({ page }) => {
   await page.click('button[type="submit"]');
   await expect(page).not.toHaveURL(/\/login/);
 
-  // Navigate to the dashboard; requires an authenticated session cookie.
-  // After the SPA cutover the sites list lives at /app.
-  await page.goto("/app");
+  // The console needs the session cookie.
+  await page.goto("/");
   await expect(page).not.toHaveURL(/\/login/);
-  // The SPA sets the document title once the WASM bundle hydrates.
   await expect(page).toHaveTitle(/stomatopod/i);
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
 });
 
 test("logout clears session and requires re-authentication", async ({
@@ -134,8 +130,8 @@ test("logout clears session and requires re-authentication", async ({
     await fetch("/logout", { method: "POST" });
   });
 
-  // After logout the session cookie is expired; the dashboard should
+  // After logout the session cookie is expired; the console should
   // redirect to /login.
-  await page.goto("/app");
+  await page.goto("/");
   await expect(page).toHaveURL(/\/login/);
 });

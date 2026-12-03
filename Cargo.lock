@@ -5382,6 +5382,7 @@ dependencies = [
 name = "stomatopod-app"
 version = "0.1.0"
 dependencies = [
+ "axum 0.8.9",
  "chrono",
  "dashmap",
  "http",
@@ -5519,16 +5520,10 @@ dependencies = [
  "clap",
  "config",
  "dashmap",
- "dioxus",
- "dioxus-server",
  "flate2",
  "getrandom 0.2.17",
- "getrandom 0.3.4",
- "gloo-net",
- "gloo-timers",
  "hex",
  "http-body-util",
- "js-sys",
  "prost",
  "reqwest",
  "serde",
@@ -5539,7 +5534,6 @@ dependencies = [
  "stomatopod-core",
  "stomatopod-ingest",
  "stomatopod-store",
- "stomatopod-ui",
  "tempfile",
  "tokio",
  "tower",
@@ -5547,9 +5541,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

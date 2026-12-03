@@ -1,7 +1,7 @@
 //! Stomatopod HTTP API: REST routes, auth middleware, digests, and OpenAPI.
 //!
-//! No Dioxus dashboard - that lives in `stomatopod-web`, which mounts this
-//! router next to SSR.
+//! The console lives in `stomatopod-app`; `stomatopod-web` mounts it next to
+//! this router, and the console calls [`router::api_routes`] in-process.
 
 pub mod digest;
 pub mod error;

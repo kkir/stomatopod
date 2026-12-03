@@ -12,6 +12,7 @@
      --card-foreground         text and iconography on cards and panels
      --popover                 floating menu and popover backgrounds
      --popover-foreground      text and iconography on floating surfaces
+     --muted                   subtle fills: code blocks, selected tabs, table bars
      --muted-foreground        secondary text: captions, descriptions, placeholders
      --primary                 the emphasis color: primary actions, selection, highlights
      --primary-foreground      text on a primary-filled surface
@@ -63,6 +64,7 @@
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
@@ -97,6 +99,7 @@
   --card-foreground: oklch(0.24 0.012 260);
   --popover: oklch(0.995 0.003 260);
   --popover-foreground: oklch(0.24 0.012 260);
+  --muted: oklch(0.955 0.006 260);
   --muted-foreground: oklch(0.51 0.014 260);
   --primary: oklch(0.21 0.02 260);
   --primary-foreground: oklch(0.985 0.003 260);
@@ -137,6 +140,7 @@
   --card-foreground: oklch(0.93 0.006 260);
   --popover: oklch(0.22 0.012 260);
   --popover-foreground: oklch(0.93 0.006 260);
+  --muted: oklch(0.27 0.012 260);
   --muted-foreground: oklch(0.68 0.012 260);
   --primary: oklch(0.92 0.008 260);
   --primary-foreground: oklch(0.21 0.015 260);
@@ -172,5 +176,54 @@
 @layer base {
   body {
     @apply bg-background font-sans text-foreground;
+  }
+}
+
+/* The documentation page renders Markdown; give its elements prose spacing. */
+@layer components {
+  .docs {
+    @apply text-sm leading-relaxed;
+  }
+  .docs :where(h1) {
+    @apply mb-4 text-2xl font-semibold tracking-tight;
+  }
+  .docs :where(h2) {
+    @apply mt-10 mb-3 scroll-mt-6 border-b border-border pb-2 text-xl font-semibold tracking-tight;
+  }
+  .docs :where(h3) {
+    @apply mt-6 mb-2 scroll-mt-6 text-base font-semibold;
+  }
+  .docs :where(h4) {
+    @apply mt-4 mb-2 font-semibold;
+  }
+  .docs :where(p, ul, ol, pre, table, blockquote) {
+    @apply my-3;
+  }
+  .docs :where(ul) {
+    @apply list-disc pl-6;
+  }
+  .docs :where(ol) {
+    @apply list-decimal pl-6;
+  }
+  .docs :where(a) {
+    @apply underline underline-offset-4;
+  }
+  .docs :where(code) {
+    @apply rounded bg-muted px-1 py-0.5 font-mono text-[0.85em];
+  }
+  .docs :where(pre) {
+    @apply overflow-x-auto rounded-md bg-muted p-3;
+  }
+  .docs :where(pre code) {
+    @apply bg-transparent p-0;
+  }
+  .docs :where(table) {
+    @apply block overflow-x-auto;
+  }
+  .docs :where(th, td) {
+    @apply border border-border px-2 py-1 text-left;
+  }
+  .docs :where(blockquote) {
+    @apply border-l-2 border-border pl-4 text-muted-foreground;
   }
 }

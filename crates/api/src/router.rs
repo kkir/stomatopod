@@ -22,10 +22,9 @@ const IMPORT_BODY_LIMIT: usize = 256 * 1024 * 1024;
 /// OTLP export bodies, after decompression.
 const OTLP_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
-/// Builds the non-SPA router: the REST API, ingest, and auth. The Dioxus
-/// application itself (SSR + hydration + static assets) is merged on top of
-/// this by the appliance server (`stomatopod-web`), which owns the catch-all
-/// fallback.
+/// Builds the server router: the REST API, ingest, and auth. The console (the
+/// dashboard at `/`) is merged on top of this by the appliance server
+/// (`stomatopod-web`), which owns the catch-all fallback.
 ///
 /// There is intentionally no public user-registration or org-creation route:
 /// this is a single-owner appliance bootstrapped at first start.
@@ -36,14 +35,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/tracker.js", get(api::tracker_js))
         .layer(ingest_cors());
 
-    // Public assets the login page needs before auth. `/app.css` is the same
-    // compiled Tailwind bundle the Dioxus SPA uses. The dashboard root `/`
-    // is served by the Dioxus SSR fallback (behind `require_auth`).
+    // Public routes. The dashboard itself (the console at `/`) is merged on
+    // top by the appliance server (`stomatopod-web`) behind `require_auth`.
     // `/health` and `/ready` are unauthenticated probes for orchestrators.
     // `/robots.txt` and `/sitemap.xml` must be real public responses — if they
     // fall through to `require_auth` crawlers receive a login HTML bounce.
     let public_assets = Router::new()
-        .route("/app.css", get(api::dashboard_css))
         .route("/llms.txt", get(api::llms_txt))
         .route("/robots.txt", get(api::robots_txt))
         .route("/sitemap.xml", get(api::sitemap_xml))
@@ -77,7 +74,40 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         );
 
     // Analytics JSON API routes (bearer token or session auth)
-    let analytics_routes = Router::new()
+    let analytics_routes = api_routes().layer(middleware::from_fn_with_state(
+        state.clone(),
+        require_api_auth,
+    ));
+
+    // Auth routes (no auth required)
+    let auth_routes = Router::new()
+        .route("/login", get(auth::login_page).post(auth::login_submit))
+        .route("/logout", post(auth::logout));
+
+    let compressed = Router::new()
+        .merge(ingest_routes)
+        .merge(key_ingest_routes)
+        .merge(analytics_routes)
+        .merge(auth_routes)
+        .merge(public_assets)
+        .layer(CompressionLayer::new());
+
+    Router::new()
+        .merge(compressed)
+        .layer(middleware::from_fn(security_headers))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// The authenticated JSON API (`/api/v1/...`) without its auth layer.
+///
+/// Every handler reads the caller's [`Principal`](crate::middleware::auth::Principal)
+/// from a request extension, so this router must only be reached through
+/// [`require_api_auth`] (as [`build_router`] does) or in-process by a caller
+/// that has already authenticated the request and inserts the principal
+/// itself, like the console.
+pub fn api_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route(
             "/api/v1/sites",
             get(analytics::list_sites).post(sites::create_site_api),
@@ -232,27 +262,4 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/sites/{site}/digest-subscription/test",
             post(digest::send_test),
         )
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_api_auth,
-        ));
-
-    // Auth routes (no auth required)
-    let auth_routes = Router::new()
-        .route("/login", get(auth::login_page).post(auth::login_submit))
-        .route("/logout", post(auth::logout));
-
-    let compressed = Router::new()
-        .merge(ingest_routes)
-        .merge(key_ingest_routes)
-        .merge(analytics_routes)
-        .merge(auth_routes)
-        .merge(public_assets)
-        .layer(CompressionLayer::new());
-
-    Router::new()
-        .merge(compressed)
-        .layer(middleware::from_fn(security_headers))
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
 }

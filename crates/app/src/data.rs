@@ -15,7 +15,7 @@ pub fn state(cx: &Cx) -> &Arc<AppState> {
     context::<Arc<AppState>>(cx)
 }
 
-/// Every source of the appliance's (single) organization, by name.
+/// Every active source of the appliance's (single) organization, by name.
 pub async fn sources(cx: &Cx) -> Result<Vec<Site>> {
     let st = state(cx);
     let orgs = st.meta.list_orgs().await?;
@@ -23,6 +23,7 @@ pub async fn sources(cx: &Cx) -> Result<Vec<Site>> {
         return Ok(Vec::new());
     };
     let mut sites = st.meta.list_sites(org.id).await?;
+    sites.retain(|s| s.is_active);
     sites.sort_by_key(|s| s.name.to_lowercase());
     Ok(sites)
 }

@@ -1,4 +1,4 @@
-//! Alert-channel management JSON API (CRUD + test-fire for the SPA).
+//! Alert-channel management JSON API (CRUD + test-fire).
 
 use axum::{
     extract::{Extension, Path, State},

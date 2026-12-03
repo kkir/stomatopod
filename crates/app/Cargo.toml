@@ -20,6 +20,10 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 ulid = { workspace = true }
 tracing = { workspace = true }
+# In-process calls to the JSON API (see `src/api.rs`).
+axum = { version = "0.8" }
+tower = { version = "0.5", features = ["util"] }
+http = "1"
 
 [build-dependencies]
 topcoat = { version = "0.12.1", default-features = false, features = ["tailwind"] }
@@ -27,8 +31,6 @@ topcoat = { version = "0.12.1", default-features = false, features = ["tailwind"
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true }
-tower = { version = "0.5", features = ["util"] }
-http = "1"
 http-body-util = { workspace = true }
 dashmap = "6"
 stomatopod-store = { path = "../store" }

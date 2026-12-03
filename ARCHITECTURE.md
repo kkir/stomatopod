@@ -19,13 +19,11 @@ stomatopod-core              domain, traits, query DTOs, errors, config
                      │
                      └─ stomatopod-api    axum REST, auth middleware, state, digest, openapi
                             │
-                            ├─ stomatopod-app   Topcoat console at /console (pages read AppState)
+                            ├─ stomatopod-app   Topcoat console at / (reads AppState, calls the API in-process)
                             │
-                            └─ stomatopod-web   Dioxus dashboard + `stomatopod` serve binary
-                                   │
-                                   └─ stomatopod-ui   shared components + theme CSS
-                                          ▲
-stomatopod-www  (SSG marketing / GitHub Pages) ──┘
+                            └─ stomatopod-web   `stomatopod` serve binary: API + console
+
+stomatopod-www  (SSG marketing / GitHub Pages) ── stomatopod-ui  (marketing components + theme CSS)
 
 bin/stoma, bin/seed          CLI and demo seeder
 ```
@@ -36,10 +34,10 @@ bin/stoma, bin/seed          CLI and demo seeder
 | `stomatopod-store` | Self-host embedded engine only |
 | `stomatopod-ingest` | Browser/server event ingest pipeline |
 | `stomatopod-alerts` | Analytics alert evaluation and delivery |
-| `stomatopod-api` | HTTP API and appliance auth (no Dioxus) |
-| `stomatopod-ui` | Shared presentational Dioxus components and brand CSS |
+| `stomatopod-api` | HTTP API and appliance auth (no UI) |
+| `stomatopod-ui` | Dioxus components and brand CSS for the marketing site |
 | `stomatopod-app` | Topcoat console: server-rendered pages, SVG charts, one UI SDK web component |
-| `stomatopod-web` | Dashboard UI and process wiring; mounts `stomatopod-app` |
+| `stomatopod-web` | Process wiring and the server binary; mounts `stomatopod-app` at `/` |
 | `stomatopod-www` | Static marketing site (Dioxus SSG) |
 
 ## Data model
@@ -101,7 +99,7 @@ A private multi-tenant SaaS can:
                       multi-tenant auth / API / UI
 
   OSS appliance       store (embedded) + api + web
-                      single-owner bootstrap, cookie auth, Dioxus
+                      single-owner bootstrap, cookie auth, Topcoat console
 ```
 
 **Isolation rule:** traits do not enforce tenancy. Every analytics call must
