@@ -102,7 +102,7 @@ describe("web component", () => {
         <stoma-chart-readout></stoma-chart-readout>
       </stoma-chart>`
     await tick()
-    const root = document.querySelector("stoma-chart")!
+    const root = document.querySelector<HTMLElement>("stoma-chart")!
     const readout = document.querySelector("stoma-chart-readout")!
     expect(root.getAttribute("data-slot")).toBe("stoma-chart")
     expect(root.getAttribute("tabindex")).toBe("0")
@@ -126,7 +126,7 @@ describe("web component", () => {
         <stoma-chart-readout></stoma-chart-readout>
       </stoma-chart>`
     await tick()
-    const root = document.querySelector("stoma-chart")!
+    const root = document.querySelector<HTMLElement>("stoma-chart")!
     for (const mark of root.querySelectorAll<SVGElement>("[data-x]")) {
       const left = Number(mark.dataset.x) * 100
       mark.getBoundingClientRect = () => ({ left, width: 10, top: 0, height: 10 }) as DOMRect
