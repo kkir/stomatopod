@@ -104,7 +104,10 @@ pub(crate) async fn ingest_source(
 }
 
 #[allow(clippy::result_large_err)]
-async fn store_points(state: &AppState, points: Vec<MetricPoint>) -> Result<usize, Response> {
+pub(crate) async fn store_points(
+    state: &AppState,
+    points: Vec<MetricPoint>,
+) -> Result<usize, Response> {
     let n = points.len();
     let mut points = points;
     while !points.is_empty() {

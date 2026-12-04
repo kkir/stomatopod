@@ -4579,3 +4579,116 @@ async fn threshold_alerts_validate_preview_and_fire() {
         "pageviews up 100% on the previous 60 min"
     );
 }
+
+// ---- OTLP over gRPC (HTTP/2 without TLS) ----
+
+#[tokio::test]
+async fn otlp_grpc_export_over_h2c() {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use prost::Message;
+    use std::io::Write;
+    use stomatopod_ingest::otlp::*;
+
+    let ctx = setup_for_data().await;
+    let (site, key, _token) = source_with_ingest_key(&ctx).await;
+
+    // A real server, like `stomatopod serve`, so HTTP/2 is negotiated.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = build_router(ctx.state.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let nanos = (Utc::now() - chrono::Duration::minutes(1))
+        .timestamp_nanos_opt()
+        .unwrap() as u64;
+    let req = ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric {
+                    name: "queue.depth".into(),
+                    gauge: Some(Gauge {
+                        data_points: vec![NumberDataPoint {
+                            time_unix_nano: nanos,
+                            as_double: Some(12.5),
+                            ..Default::default()
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+        }],
+    };
+    // gzip-compressed message, as the Collector sends by default.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&req.encode_to_vec()).unwrap();
+    let z = gz.finish().unwrap();
+    let mut framed = vec![1u8];
+    framed.extend_from_slice(&(z.len() as u32).to_be_bytes());
+    framed.extend_from_slice(&z);
+
+    let call = |bearer: String, body: Vec<u8>| async move {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        let req = hyper::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "http://{addr}/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
+            ))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header("grpc-encoding", "gzip")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(http_body_util::Full::new(bytes::Bytes::from(body)))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.version(), hyper::Version::HTTP_2);
+        let headers = resp.headers().clone();
+        let collected = resp.into_body().collect().await.unwrap();
+        let trailers = collected.trailers().cloned();
+        (headers, trailers, collected.to_bytes())
+    };
+
+    // Wrong key: trailers-only UNAUTHENTICATED.
+    let (headers, _, _) = call("nope".into(), framed.clone()).await;
+    assert_eq!(headers["grpc-status"], "16");
+
+    let (headers, trailers, body) = call(key.clone(), framed).await;
+    assert_eq!(headers["content-type"], "application/grpc");
+    assert_eq!(trailers.expect("trailers")["grpc-status"], "0");
+    assert_eq!(body[0], 0, "uncompressed reply frame");
+    let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+    assert_eq!(body.len(), 5 + len);
+
+    // The point lands like an OTLP/HTTP one.
+    let mut found = false;
+    for _ in 0..50 {
+        let r = ctx
+            .backend
+            .run_sql(
+                site.id,
+                "SELECT value FROM metrics WHERE name = 'queue.depth'",
+                10,
+            )
+            .await
+            .unwrap();
+        if let Some(row) = r.rows.first() {
+            assert_eq!(row["value"], 12.5);
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(found, "gRPC export should be stored");
+}

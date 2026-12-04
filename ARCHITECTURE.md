@@ -68,7 +68,11 @@ the result's `resolution_secs` says which one answered.
 OTLP/HTTP metrics (`/v1/metrics`) are decoded in `stomatopod-ingest::otlp`
 with hand-written prost messages for the metrics subset of the schema (the
 official field numbers, so any exporter's protobuf decodes, and serde for
-OTLP/JSON), then flattened into metric points.
+OTLP/JSON), then flattened into metric points. OTLP/gRPC
+(`MetricsService/Export`) is served by `stomatopod-api::routes::otlp_grpc` on
+the same port: axum's `http2` feature lets the server accept HTTP/2 cleartext,
+and the handler speaks gRPC framing and trailers itself, so there is no gRPC
+server dependency.
 
 ### SQL
 

@@ -141,8 +141,9 @@ STOMATOPOD_INGEST_KEY=$INGEST_KEY stoma import metrics pump-7.csv --tag device:p
 stoma metrics series --site <source-id> --name cpu.usage --range 24h --bucket 5m --group-by host
 ```
 
-**OpenTelemetry.** Any OTLP/HTTP exporter or the OpenTelemetry Collector can
-send metrics (protobuf or JSON, gzip or plain). Gauges and sums are stored as
+**OpenTelemetry.** Any OTLP exporter or the OpenTelemetry Collector can send
+metrics over OTLP/HTTP (protobuf or JSON, gzip or plain) or OTLP/gRPC, both
+on the server's main port. Gauges and sums are stored as
 points; histograms and summaries as `<name>.count`, `<name>.sum`, `.min`,
 `.max` and per-quantile points. Data point attributes, plus `service.*`,
 `host.name` and `deployment.environment`, become tags.
@@ -152,6 +153,22 @@ OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://analytics.example.com/v1/metrics
 OTEL_EXPORTER_OTLP_METRICS_HEADERS="Authorization=Bearer $INGEST_KEY"
 OTEL_EXPORTER_OTLP_METRICS_PROTOCOL=http/protobuf
 ```
+
+gRPC works without TLS on the server port (HTTP/2 cleartext), for example
+from a Collector next to it:
+
+```yaml
+exporters:
+  otlp/stomatopod:
+    endpoint: stomatopod:8080
+    tls: { insecure: true }
+    headers: { authorization: "Bearer ${env:INGEST_KEY}" }
+```
+
+Behind a TLS reverse proxy, gRPC needs the proxy to forward HTTP/2 (for
+example `grpc_pass` in nginx or `h2c://` in Caddy); OTLP/HTTP works through
+any proxy. Cumulative sums are stored as reported (running totals); add the
+Collector's `cumulativetodelta` processor if you want per-interval values.
 
 ### Querying with SQL
 
