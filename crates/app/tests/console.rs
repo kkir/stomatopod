@@ -799,7 +799,77 @@ async fn settings_destinations_and_alerts() {
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     let (_, html) = get(&ctx, &alerts).await;
     assert!(html.contains("Traffic drop"));
-    assert!(html.contains("40% fewer pageviews"), "{html}");
+    assert!(html.contains("pageviews down 40%"), "{html}");
+
+    // Metric, event count and SQL alerts.
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "metric_threshold"),
+            ("metric", "cpu.usage"),
+            ("agg", "max"),
+            ("tags", "host=web-1"),
+            ("op", "above"),
+            ("threshold", "90"),
+            ("window", "5"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "event_count"),
+            ("event", "signup"),
+            ("op", "below"),
+            ("threshold", "1"),
+            ("window", "60"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "sql_value"),
+            ("sql", "SELECT nope FROM nowhere"),
+            ("op", "above"),
+            ("threshold", "0"),
+        ],
+    )
+    .await;
+    assert!(r.body.contains(r#"role="alert""#), "{}", r.body);
+    assert!(r.body.contains("sql:"), "bad SQL is refused: {}", r.body);
+    let r = post(
+        &ctx,
+        &alerts,
+        &[
+            ("intent", "create"),
+            ("kind", "metric_threshold"),
+            ("metric", "cpu.usage"),
+            ("tags", "host"),
+            ("threshold", "1"),
+        ],
+    )
+    .await;
+    assert!(r.body.contains("key=value"), "{}", r.body);
+    let (_, html) = get(&ctx, &format!("{alerts}?new=sql")).await;
+    assert!(
+        html.contains("max of cpu.usage {host=web-1} over 5 min above 90"),
+        "{html}"
+    );
+    assert!(
+        html.contains("&quot;signup&quot; events in 60 min below 1")
+            || html.contains("\"signup\" events in 60 min below 1"),
+        "{html}"
+    );
+    assert!(html.contains(r#"name="sql""#), "SQL form: {html}");
 
     let list = ctx.state.meta.list_analytics_alerts(site.id).await.unwrap();
     let drop = list.iter().find(|a| a.config.threshold == 40.0).unwrap();

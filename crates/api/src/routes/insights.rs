@@ -31,6 +31,7 @@ async fn dispatch_test_notification(site_id: Ulid, channel: &AlertChannel) -> Re
         site_id,
         source: "test".into(),
         trigger: IncidentTrigger::AnalyticsAlert {
+            summary: None,
             alert_type: "test_notification".into(),
             value: 0.0,
             threshold: 0.0,

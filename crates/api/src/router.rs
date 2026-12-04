@@ -207,6 +207,10 @@ pub fn api_routes() -> Router<Arc<AppState>> {
             get(analytics::list_analytics_alerts).post(analytics::create_analytics_alert),
         )
         .route(
+            "/api/v1/sites/{site}/analytics-alerts/preview",
+            post(analytics::preview_analytics_alert),
+        )
+        .route(
             "/api/v1/sites/{site}/analytics-alerts/{id}",
             axum::routing::patch(analytics::patch_analytics_alert)
                 .delete(analytics::delete_analytics_alert),

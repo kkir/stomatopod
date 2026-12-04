@@ -15,7 +15,10 @@ use stomatopod_core::{
         analytics_alert::{AnalyticsAlert, AnalyticsAlertFire, AnalyticsAlertKind},
         incident::{Incident, IncidentTrigger},
     },
-    query::pageviews::{Granularity, PageviewsQuery, TimeRange, TopListField},
+    query::{
+        metrics::{MetricAgg, MetricSeriesQuery},
+        pageviews::{Granularity, PageviewsQuery, TimeRange, TopListField},
+    },
     traits::{MetaStore, StorageBackend},
 };
 use tracing::{info, warn};
@@ -68,7 +71,108 @@ pub fn decide(
             value: current,
             threshold,
         }),
+        // Absolute-threshold kinds compare in `evaluate_alert` (they need
+        // the alert's comparison); treat a bare call as "above".
+        AnalyticsAlertKind::MetricThreshold
+        | AnalyticsAlertKind::EventCount
+        | AnalyticsAlertKind::SqlValue => (current > threshold).then_some(AlertSignal {
+            value: current,
+            threshold,
+        }),
     }
+}
+
+/// Measure the value an absolute-threshold alert compares, or `None` when
+/// there is nothing to compare (no points for the metric, a SQL query with
+/// no numeric first value, or a failed query).
+pub async fn measure(
+    alert: &AnalyticsAlert,
+    backend: &Arc<dyn StorageBackend>,
+    now: DateTime<Utc>,
+) -> Option<f64> {
+    let c = &alert.config;
+    let window = c.window_minutes.max(1) as i64;
+    let range = TimeRange {
+        start: now - chrono::Duration::minutes(window),
+        end: now,
+    };
+    match alert.kind {
+        AnalyticsAlertKind::MetricThreshold => {
+            let agg = c.agg.unwrap_or_default();
+            let q = MetricSeriesQuery {
+                source_id: alert.site_id,
+                name: c.metric.clone()?,
+                range,
+                // One bucket for the whole window, from raw points.
+                bucket_secs: 0,
+                agg,
+                group_by: None,
+                tag_filters: c.tags.clone(),
+            };
+            let r = match backend.query_metric_series(&q).await {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!(alert = %alert.id, "metric alert query failed: {e}");
+                    return None;
+                }
+            };
+            match r.series.first().and_then(|s| s.points.first()) {
+                Some(p) => Some(p.value),
+                // No points: a count is zero; other aggregates are unknown.
+                None => (agg == MetricAgg::Count).then_some(0.0),
+            }
+        }
+        AnalyticsAlertKind::EventCount => {
+            let name = c
+                .event
+                .as_deref()
+                .map(|n| format!(" AND name = '{}'", n.replace('\'', "''")))
+                .unwrap_or_default();
+            let sql = format!(
+                "SELECT COUNT(*) AS n FROM events \
+                 WHERE \"timestamp\" >= to_timestamp_micros({}) \
+                 AND \"timestamp\" <= to_timestamp_micros({}){name}",
+                range.start.timestamp_micros(),
+                range.end.timestamp_micros(),
+            );
+            match backend.run_sql(alert.site_id, &sql, 1).await {
+                Ok(r) => r.rows.first().and_then(|row| row.get("n")).and_then(number),
+                Err(e) => {
+                    warn!(alert = %alert.id, "event count alert query failed: {e}");
+                    None
+                }
+            }
+        }
+        AnalyticsAlertKind::SqlValue => {
+            let sql = c.sql.as_deref()?;
+            match backend.run_sql(alert.site_id, sql, 1).await {
+                Ok(r) => {
+                    let first = r.columns.first()?;
+                    r.rows
+                        .first()
+                        .and_then(|row| row.get(&first.name))
+                        .and_then(number)
+                }
+                Err(e) => {
+                    warn!(alert = %alert.id, "SQL alert query failed: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A JSON number, or a string holding one (DataFusion renders decimals and
+/// 64-bit integers either way).
+fn number(v: &serde_json::Value) -> Option<f64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        serde_json::Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+    .filter(|f: &f64| f.is_finite())
 }
 
 /// Gather the metrics an alert needs and run [`decide`] against them.
@@ -79,6 +183,13 @@ pub async fn evaluate_alert(
 ) -> Option<AlertSignal> {
     let threshold = alert.config.threshold;
     let window = alert.config.window_minutes.max(1) as i64;
+    if !alert.kind.is_traffic() {
+        let value = measure(alert, backend, now).await?;
+        let op = alert.config.op.unwrap_or_default();
+        return op
+            .fires(value, threshold)
+            .then_some(AlertSignal { value, threshold });
+    }
 
     let (current, baseline) = match alert.kind {
         AnalyticsAlertKind::TrafficSpike | AnalyticsAlertKind::TrafficDrop => {
@@ -110,6 +221,7 @@ pub async fn evaluate_alert(
             let share = top.rows.first().map(|r| r.pct).unwrap_or(0.0);
             (share, 0.0)
         }
+        _ => return None,
     };
 
     decide(alert.kind, threshold, current, baseline)
@@ -134,6 +246,7 @@ fn alert_incident(alert: &AnalyticsAlert, sig: AlertSignal, now: DateTime<Utc>) 
             alert_type: alert.kind.as_str().into(),
             value: sig.value,
             threshold: sig.threshold,
+            summary: Some(alert.config.describe(alert.kind)),
         },
         opened_at: now,
     }
@@ -179,6 +292,7 @@ pub async fn process_alert(
             "type": alert.kind.as_str(),
             "value": sig.value,
             "threshold": sig.threshold,
+            "summary": alert.config.describe(alert.kind),
         }),
     };
     if let Err(e) = meta.record_analytics_alert_fire(&fire).await {

@@ -186,6 +186,32 @@ Over HTTP: `POST /api/v1/sources/{id}/sql` with `{"sql": "...", "limit": 100}`,
 and `GET|PUT|DELETE /api/v1/sources/{id}/queries/{name}` plus
 `POST .../queries/{name}/run` for saved queries.
 
+### Alerts
+
+Alerts are checked every minute and go to every notification destination on
+the source (Slack, Telegram or a signed webhook, set under Settings). Besides
+the web traffic spike, drop and referrer alerts, any source can alert on:
+
+- **A metric**: avg, sum, min, max or count of one metric over a window,
+  optionally only for some tags, above or below a threshold.
+- **An event count**: how many events (or events of one name) arrived in the
+  window, above or below a threshold. "Fewer than 1 signup in an hour" is
+  `--op below --threshold 1`.
+- **A SQL value**: the first value a read-only query returns, so anything SQL
+  can express can page you.
+
+```bash
+stoma alerts create --site <source-id> --type metric_threshold \
+  --metric cpu.usage --agg max --tag host=web-1 --op above --threshold 90 --window 5
+stoma alerts create --site <source-id> --type event_count \
+  --event signup --op below --threshold 1 --window 60
+stoma alerts preview --site <source-id> --type sql_value --op above --threshold 0 \
+  --sql "SELECT count(*) FROM events WHERE name = 'error' AND timestamp > now() - INTERVAL '15 minutes'"
+```
+
+`preview` (`POST /api/v1/sites/{id}/analytics-alerts/preview`) measures the
+condition now without saving it. An alert that fires stays quiet for an hour.
+
 ## Production checklist
 
 1. Mount a **named volume or bind mount** at `/app/data` (or set `STOMATOPOD_STORAGE__DATA_DIR`).

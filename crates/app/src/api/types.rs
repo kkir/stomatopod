@@ -150,11 +150,17 @@ pub struct AnalyticsAlertConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnalyticsAlert {
     pub id: String,
-    /// One of `traffic_spike`, `traffic_drop`, `new_referrer_spike`.
+    /// `traffic_spike`, `traffic_drop`, `new_referrer_spike`,
+    /// `metric_threshold`, `event_count` or `sql_value`.
     pub kind: String,
     #[serde(default)]
     pub config: AnalyticsAlertConfig,
     pub enabled: bool,
+    /// The condition in words.
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub last_fired_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -163,12 +169,30 @@ pub struct AlertsList {
     pub alerts: Vec<AnalyticsAlert>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Default)]
 pub struct CreateAlertBody {
     #[serde(rename = "type")]
     pub alert_type: String,
     pub threshold: f64,
     pub window_minutes: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agg: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagFilterBody>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct TagFilterBody {
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Serialize)]

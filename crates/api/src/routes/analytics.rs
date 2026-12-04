@@ -11,12 +11,13 @@ use ulid::Ulid;
 
 use stomatopod_core::{
     domain::{
-        analytics_alert::{AnalyticsAlert, AnalyticsAlertConfig, AnalyticsAlertKind},
+        analytics_alert::{AnalyticsAlert, AnalyticsAlertConfig, AnalyticsAlertKind, Comparison},
         org::Funnel,
     },
     query::{
         events::EventQuery,
         funnel::{FunnelQuery, FunnelStep},
+        metrics::{MetricAgg, TagFilter},
         pageviews::{Filter, Granularity, PageviewsQuery, TimeRange, TopListField},
     },
 };
@@ -1144,6 +1145,24 @@ pub struct CreateAlertBody {
     pub threshold: f64,
     #[serde(default)]
     pub window_minutes: u32,
+    /// `above` (default) or `below`, for metric, event count and SQL alerts.
+    #[serde(default)]
+    pub op: Option<String>,
+    /// Metric alerts: the metric name.
+    #[serde(default)]
+    pub metric: Option<String>,
+    /// Metric alerts: avg (default), sum, min, max or count.
+    #[serde(default)]
+    pub agg: Option<String>,
+    /// Metric alerts: only points with these tags.
+    #[serde(default)]
+    pub tags: Vec<TagFilter>,
+    /// Event count alerts: count only this event name.
+    #[serde(default)]
+    pub event: Option<String>,
+    /// SQL alerts: the query whose first value is compared.
+    #[serde(default)]
+    pub sql: Option<String>,
     /// Ignored. Alerts fan out to every notification channel on the site.
     /// Kept optional for older clients that still send a channel id.
     #[serde(default)]
@@ -1156,7 +1175,111 @@ pub struct PatchAlertBody {
     pub enabled: bool,
 }
 
+fn bad_request(msg: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": msg.into() })),
+    )
+        .into_response()
+}
+
+fn dashboard_only() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "requires a dashboard session, not an API key"
+        })),
+    )
+        .into_response()
+}
+
+/// Turn a create/preview body into an alert for `site_id`, or a 400.
+#[allow(clippy::result_large_err)]
+async fn alert_from_body(
+    state: &AppState,
+    site_id: Ulid,
+    body: CreateAlertBody,
+) -> Result<AnalyticsAlert, Response> {
+    let kind = AnalyticsAlertKind::from_str(&body.alert_type)
+        .ok_or_else(|| bad_request("unknown alert type"))?;
+    let op = match body.op.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(o) => {
+            Some(Comparison::parse(o).ok_or_else(|| bad_request("op must be above or below"))?)
+        }
+    };
+    let agg = match body.agg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(a) => Some(
+            MetricAgg::parse(a)
+                .ok_or_else(|| bad_request("agg must be avg, sum, min, max or count"))?,
+        ),
+    };
+    let traffic = kind.is_traffic();
+    let trimmed = |o: Option<String>| o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let config = AnalyticsAlertConfig {
+        threshold: body.threshold,
+        window_minutes: if body.window_minutes == 0 {
+            if traffic {
+                60
+            } else {
+                5
+            }
+        } else {
+            body.window_minutes
+        },
+        op: if traffic {
+            None
+        } else {
+            Some(op.unwrap_or_default())
+        },
+        metric: if kind == AnalyticsAlertKind::MetricThreshold {
+            trimmed(body.metric)
+        } else {
+            None
+        },
+        agg: if kind == AnalyticsAlertKind::MetricThreshold {
+            Some(agg.unwrap_or_default())
+        } else {
+            None
+        },
+        tags: if kind == AnalyticsAlertKind::MetricThreshold {
+            body.tags
+        } else {
+            Vec::new()
+        },
+        event: if kind == AnalyticsAlertKind::EventCount {
+            trimmed(body.event)
+        } else {
+            None
+        },
+        sql: if kind == AnalyticsAlertKind::SqlValue {
+            trimmed(body.sql)
+        } else {
+            None
+        },
+    };
+    config.validate(kind).map_err(bad_request)?;
+    // Catch SQL mistakes now rather than in the background loop.
+    if let Some(sql) = &config.sql {
+        if let Err(e) = state.backend.run_sql(site_id, sql, 1).await {
+            return Err(bad_request(format!("sql: {e}")));
+        }
+    }
+    Ok(AnalyticsAlert {
+        id: Ulid::new(),
+        site_id,
+        kind,
+        config,
+        enabled: true,
+        created_at: chrono::Utc::now(),
+    })
+}
+
 /// GET /api/v1/sites/:site/analytics-alerts
+///
+/// Each alert also carries `summary` (the condition in words) and
+/// `last_fired_at` (null when it never fired).
 pub async fn list_analytics_alerts(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<Principal>,
@@ -1166,10 +1289,25 @@ pub async fn list_analytics_alerts(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match state.meta.list_analytics_alerts(site_id).await {
-        Ok(alerts) => Json(serde_json::json!({ "alerts": alerts })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    let alerts = match state.meta.list_analytics_alerts(site_id).await {
+        Ok(a) => a,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let mut out = Vec::with_capacity(alerts.len());
+    for a in alerts {
+        let last = state
+            .meta
+            .last_analytics_alert_fire(a.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|f| f.fired_at);
+        let mut v = serde_json::to_value(&a).unwrap_or_default();
+        v["summary"] = serde_json::json!(a.config.describe(a.kind));
+        v["last_fired_at"] = serde_json::json!(last);
+        out.push(v);
     }
+    Json(serde_json::json!({ "alerts": out })).into_response()
 }
 
 /// POST /api/v1/sites/:site/analytics-alerts
@@ -1183,27 +1321,15 @@ pub async fn create_analytics_alert(
     Json(body): Json<CreateAlertBody>,
 ) -> impl IntoResponse {
     if !principal.is_dashboard() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "requires a dashboard session, not an API key"
-            })),
-        )
-            .into_response();
+        return dashboard_only();
     }
     let site_id = match resolve_authorized_site(&state, &principal, &site).await {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let kind = match AnalyticsAlertKind::from_str(&body.alert_type) {
-        Some(k) => k,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "unknown alert type"})),
-            )
-                .into_response()
-        }
+    let alert = match alert_from_body(&state, site_id, body).await {
+        Ok(a) => a,
+        Err(resp) => return resp,
     };
     // Alerts notify every destination on the site. Require at least one so
     // create fails early with a clear error rather than silent no-ops.
@@ -1213,29 +1339,10 @@ pub async fn create_analytics_alert(
         .await
         .unwrap_or_default();
     if channels.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "add a notification destination under Settings before creating an alert"
-            })),
-        )
-            .into_response();
+        return bad_request(
+            "add a notification destination under Settings before creating an alert",
+        );
     }
-    let alert = AnalyticsAlert {
-        id: Ulid::new(),
-        site_id,
-        kind,
-        config: AnalyticsAlertConfig {
-            threshold: body.threshold,
-            window_minutes: if body.window_minutes == 0 {
-                60
-            } else {
-                body.window_minutes
-            },
-        },
-        enabled: true,
-        created_at: chrono::Utc::now(),
-    };
     match state.meta.create_analytics_alert(&alert).await {
         Ok(_) => (
             StatusCode::CREATED,
@@ -1244,6 +1351,43 @@ pub async fn create_analytics_alert(
             .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// POST /api/v1/sites/:site/analytics-alerts/preview
+///
+/// Evaluate an alert body against current data without saving it:
+/// `{"value": <number or null>, "fires": bool, "summary": "..."}`. `value`
+/// is the measured number for metric, event count and SQL alerts; for
+/// traffic alerts it is only set when the alert would fire.
+pub async fn preview_analytics_alert(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(site): Path<String>,
+    Json(body): Json<CreateAlertBody>,
+) -> impl IntoResponse {
+    let site_id = match resolve_authorized_site(&state, &principal, &site).await {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let alert = match alert_from_body(&state, site_id, body).await {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    let now = chrono::Utc::now();
+    let (value, fires) = if alert.kind.is_traffic() {
+        let sig = stomatopod_alerts::analytics::evaluate_alert(&alert, &state.backend, now).await;
+        (sig.map(|s| s.value), sig.is_some())
+    } else {
+        let v = stomatopod_alerts::analytics::measure(&alert, &state.backend, now).await;
+        let op = alert.config.op.unwrap_or_default();
+        (v, v.is_some_and(|v| op.fires(v, alert.config.threshold)))
+    };
+    Json(serde_json::json!({
+        "value": value,
+        "fires": fires,
+        "summary": alert.config.describe(alert.kind),
+    }))
+    .into_response()
 }
 
 /// PATCH /api/v1/sites/:site/analytics-alerts/:id  — enable/disable
