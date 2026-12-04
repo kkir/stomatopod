@@ -204,11 +204,17 @@ async fn serve(cfg: Config) -> Result<()> {
         });
     }
 
-    // Optional event retention: prune old partitions/rows once a day.
+    // Optional retention: prune old partitions once a day.
+    let raw_days = raw_metric_retention_days(&cfg.storage);
     if let Some(days) = retention_days(&cfg.storage) {
         let backend_for_retention = backend.clone();
         tokio::spawn(async move {
-            run_retention_loop(backend_for_retention, days).await;
+            run_retention_loop(backend_for_retention, days, raw_days).await;
+        });
+    } else if let Some(raw) = raw_days {
+        let backend_for_retention = backend.clone();
+        tokio::spawn(async move {
+            run_retention_loop(backend_for_retention, 0, Some(raw)).await;
         });
     }
 
@@ -375,15 +381,37 @@ fn retention_days(storage: &StorageConfig) -> Option<u64> {
     }
 }
 
-/// Periodic prune of events older than `retention_days`. Runs immediately
-/// once at boot, then every 24h.
+/// `Some(days)` when raw metric points should go sooner than everything
+/// else (rollups stay until `retention_days`).
+fn raw_metric_retention_days(storage: &StorageConfig) -> Option<u64> {
+    let raw = storage.metric_raw_retention_days;
+    let all = storage.retention_days;
+    (storage.metric_rollups && raw > 0 && (all == 0 || raw < all)).then_some(raw)
+}
+
+/// Periodic prune of data older than `retention_days` (`0` skips it) and of
+/// raw metric points older than `raw_metric_days`. Runs immediately once at
+/// boot, then every 24h.
 async fn run_retention_loop(
     backend: Arc<dyn stomatopod_core::traits::StorageBackend>,
     retention_days: u64,
+    raw_metric_days: Option<u64>,
 ) {
     use chrono::{Duration, Utc};
     let interval = std::time::Duration::from_secs(24 * 3600);
     loop {
+        if let Some(days) = raw_metric_days {
+            let cutoff = Utc::now() - Duration::days(days as i64);
+            match backend.prune_raw_metrics_before(cutoff).await {
+                Ok(n) if n > 0 => info!(removed = n, days, "pruned old raw metric points"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("raw metric prune failed: {e}"),
+            }
+        }
+        if retention_days == 0 {
+            tokio::time::sleep(interval).await;
+            continue;
+        }
         let cutoff = Utc::now() - Duration::days(retention_days as i64);
         match stomatopod_core::traits::StorageBackend::prune_events_before(backend.as_ref(), cutoff)
             .await

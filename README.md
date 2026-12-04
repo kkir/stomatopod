@@ -160,6 +160,9 @@ dialect) over two tables that hold only that source's data: `metrics`
 (`name`, `timestamp`, `value`, `tags` as JSON text) and `events` (`name`,
 `timestamp`, `url`, `properties` as JSON text, browser, OS, country, ...).
 `json_get_str(tags, 'host')` and the `->>` operator read JSON fields.
+Metric rollups are there too: `metrics_1m` and `metrics_1h` hold one row per
+series and bucket (`timestamp` is the bucket start) with `value_sum`,
+`value_count`, `value_min` and `value_max`, so long ranges stay fast.
 Queries are capped at 10,000 rows, 512 MB of memory and 30 seconds.
 
 ```bash
@@ -172,6 +175,12 @@ stoma queries save --site <source-id> signups-by-plan \
   "SELECT properties->>'plan' AS plan, count(*) FROM events WHERE name = 'signup' GROUP BY 1"
 stoma queries run --site <source-id> signups-by-plan --format csv
 ```
+
+Charts, `stoma metrics series` and the series API read the rollups on their own
+when the bucket is a whole number of minutes or hours. Set
+`storage.metric_raw_retention_days` to drop raw points sooner than the
+rollups (for example, raw for 14 days and hourly data for a year with
+`retention_days = 365`).
 
 Over HTTP: `POST /api/v1/sources/{id}/sql` with `{"sql": "...", "limit": 100}`,
 and `GET|PUT|DELETE /api/v1/sources/{id}/queries/{name}` plus

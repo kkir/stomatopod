@@ -1,8 +1,9 @@
 //! Read-only SQL over a single source.
 //!
-//! Each request gets a fresh DataFusion `SessionContext` that can see exactly
-//! two tables: `events` and `metrics`, both pointed at the caller's source
-//! directories. Nothing else is registered, so a query cannot reach another
+//! Each request gets a fresh DataFusion `SessionContext` that can see only
+//! the caller's source: `events`, `metrics`, and the rollup tables
+//! `metrics_1m` and `metrics_1h` (bucket start in `timestamp`, plus
+//! `value_sum`, `value_count`, `value_min`, `value_max`). Nothing else is registered, so a query cannot reach another
 //! source's files. DDL, DML and other statements are refused, memory is
 //! capped, rows are capped, and the whole request has a time limit.
 
@@ -28,7 +29,7 @@ use stomatopod_core::{
     query::sql::{SqlColumn, SqlQueryResult, MAX_SQL_ROWS},
 };
 
-use super::{arrow_schema::event_schema, metrics::metric_schema};
+use super::{arrow_schema::event_schema, metrics::metric_schema, rollups};
 
 /// Memory a single SQL request may use before DataFusion errors out.
 const SQL_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
@@ -36,16 +37,15 @@ const SQL_MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct SqlEngine {
-    events_dir: PathBuf,
-    metrics_dir: PathBuf,
+    /// The storage data dir.
+    base: PathBuf,
+    /// Expose `metrics_1m` and `metrics_1h`.
+    rollups: bool,
 }
 
 impl SqlEngine {
-    pub fn new(events_dir: PathBuf, metrics_dir: PathBuf) -> Self {
-        Self {
-            events_dir,
-            metrics_dir,
-        }
+    pub fn new(base: PathBuf, rollups: bool) -> Self {
+        Self { base, rollups }
     }
 
     async fn has_parquet(dir: &std::path::Path) -> bool {
@@ -108,8 +108,31 @@ impl SqlEngine {
         // json_get(properties, 'plan'), json_get_str, ... and the -> operators.
         datafusion_functions_json::register_all(&mut ctx).map_err(StoreError::db)?;
         let id = source_id.to_string();
-        Self::register(&ctx, "events", self.events_dir.join(&id), event_schema()).await?;
-        Self::register(&ctx, "metrics", self.metrics_dir.join(&id), metric_schema()).await?;
+        Self::register(
+            &ctx,
+            "events",
+            self.base.join("parquet").join(&id),
+            event_schema(),
+        )
+        .await?;
+        Self::register(
+            &ctx,
+            "metrics",
+            self.base.join(rollups::RAW_DIR).join(&id),
+            metric_schema(),
+        )
+        .await?;
+        if self.rollups {
+            for level in rollups::Level::ALL {
+                Self::register(
+                    &ctx,
+                    level.sql_table(),
+                    self.base.join(level.dir_name()).join(&id),
+                    rollups::rollup_schema(),
+                )
+                .await?;
+            }
+        }
         Ok(ctx)
     }
 

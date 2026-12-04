@@ -4,6 +4,7 @@ pub mod meta;
 pub mod metrics;
 pub mod persistence;
 pub mod reader;
+pub mod rollups;
 pub mod sql;
 pub mod util;
 pub mod wal;
@@ -43,6 +44,9 @@ use self::{
 };
 
 pub struct EmbeddedBackend {
+    /// Shared with the metrics writer; pass to [`rollups::compact`] when
+    /// compacting by hand.
+    pub flush_lock: rollups::FlushLock,
     pub meta: Arc<SqliteMeta>,
     pub reader: Arc<EmbeddedReader>,
     pub metrics: Arc<MetricsReader>,
@@ -88,17 +92,25 @@ impl EmbeddedBackend {
             MetricsWal::open_metrics(&data_dir.join("wal-metrics"), cfg.wal_fsync_interval_ms)?;
         let metrics_buffer = Arc::new(MetricBuffer::new(cfg.parquet_flush_rows.max(1_000) * 4));
         metrics_wal.replay(&metrics_buffer)?;
-        let metrics = Arc::new(MetricsReader::new(metrics_dir.clone()).await?);
+        let metrics = Arc::new(MetricsReader::new(data_dir.clone(), cfg.metric_rollups).await?);
         let (metrics_tx, metrics_rx) = mpsc::channel::<Vec<MetricPoint>>(256);
-        let sql = SqlEngine::new(data_dir.join("parquet"), metrics_dir.clone());
+        let sql = SqlEngine::new(data_dir.clone(), cfg.metric_rollups);
+        let flush_lock = rollups::FlushLock::default();
         let metrics_writer = MetricsWriter::new(
-            metrics_dir,
+            data_dir.clone(),
             cfg.parquet_flush_rows.max(1_000),
             cfg.parquet_flush_interval_s,
+            cfg.metric_rollups,
+            flush_lock.clone(),
         );
         tokio::spawn(metrics_writer.run(metrics_rx, metrics_buffer, metrics_wal, metrics.clone()));
+        if cfg.metric_rollups {
+            // Compacts flush files and backfills days written before rollups.
+            tokio::spawn(rollups::run_compactor(data_dir.clone(), flush_lock.clone()));
+        }
 
         Ok(Self {
+            flush_lock,
             meta,
             reader,
             metrics,
@@ -239,6 +251,13 @@ impl StorageBackend for EmbeddedBackend {
         let events = self.reader.prune_before(cutoff).await?;
         let metrics = self.metrics.prune_before(cutoff).await?;
         Ok(events + metrics)
+    }
+
+    async fn prune_raw_metrics_before(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, StoreError> {
+        self.metrics.prune_raw_before(cutoff).await
     }
 }
 

@@ -53,7 +53,8 @@ pub struct MetricSeriesQuery {
     pub source_id: Ulid,
     pub name: String,
     pub range: TimeRange,
-    /// Bucket width in seconds (>= 1).
+    /// Bucket width in seconds. `0` puts the whole range in one bucket
+    /// (stamped with `range.start`).
     pub bucket_secs: u32,
     pub agg: MetricAgg,
     /// Split into one series per distinct value of this tag key.
@@ -108,6 +109,10 @@ pub struct MetricSeriesResult {
     pub name: String,
     pub agg: MetricAgg,
     pub bucket_secs: u32,
+    /// Resolution of the stored data that answered: `0` for raw points,
+    /// `60` or `3600` when a rollup was read.
+    #[serde(default)]
+    pub resolution_secs: u32,
     pub series: Vec<MetricSeries>,
 }
 

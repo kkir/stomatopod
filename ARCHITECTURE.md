@@ -50,8 +50,20 @@ Two kinds of data, both keyed by a **source** (the `Site` struct, aliased as
 | Event | name, timestamp, JSON properties (+ web columns for tracker events) | `<data>/parquet/<source>/date=<day>/`, WAL in `<data>/wal/` |
 | Metric point | name, timestamp, f64 value, string tags | `<data>/metrics/<source>/date=<day>/`, WAL in `<data>/wal-metrics/` |
 
+| Metric rollup | name, bucket start, tags, sum/count/min/max | `<data>/rollups-1m/<source>/date=<day>/`, `<data>/rollups-1h/...` |
+
 Metric tags are stored as canonical JSON. Series queries aggregate per
 `(bucket, tag set)` in DataFusion, then filter and group by tag value in Rust.
+
+Rollups (`store::embedded::rollups`) hold partial aggregates, which combine,
+so the same bucket can sit in several files. The metrics writer writes the
+partials of every flush next to the raw file (under a lock shared with the
+compactor). A background compactor merges today's small files and rebuilds
+each closed day from raw points into one `c-*.parquet` file per level, which
+also backfills days written before rollups existed; once raw points are
+pruned (`metric_raw_retention_days`) it merges the rollup files instead.
+A series query reads the coarsest rollup that divides its bucket width, and
+the result's `resolution_secs` says which one answered.
 
 OTLP/HTTP metrics (`/v1/metrics`) are decoded in `stomatopod-ingest::otlp`
 with hand-written prost messages for the metrics subset of the schema (the
@@ -61,8 +73,8 @@ OTLP/JSON), then flattened into metric points.
 ### SQL
 
 `StorageBackend::run_sql` builds a fresh DataFusion `SessionContext` per
-request with exactly two tables registered, `events` and `metrics`, both
-pointed at the caller's source directories (`store::embedded::sql`). Nothing
+request with only the caller's tables registered, `events`, `metrics`,
+`metrics_1m` and `metrics_1h`, all pointed at the caller's source directories (`store::embedded::sql`). Nothing
 else is visible, DDL, DML and `SET`/other statements are refused through
 `SQLOptions`, and each request has a 512 MB memory pool, a 30 s timeout and a
 10,000-row cap. Saved queries are rows in the SQLite `saved_queries` table,

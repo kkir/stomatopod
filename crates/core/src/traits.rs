@@ -143,6 +143,15 @@ pub trait StorageBackend: Send + Sync + 'static {
         &self,
         cutoff: chrono::DateTime<chrono::Utc>,
     ) -> Result<u64, StoreError>;
+
+    /// Delete raw metric points strictly older than `cutoff`, keeping any
+    /// rollups. Backends without rollups can keep the default no-op.
+    async fn prune_raw_metrics_before(
+        &self,
+        _cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, StoreError> {
+        Ok(0)
+    }
 }
 
 /// Metadata CRUD: sites, orgs, users, funnels.

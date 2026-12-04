@@ -17,7 +17,7 @@ use crate::{
     chart::{Kind, MAX_SERIES, Series, chart, compact},
     components::{
         button::button,
-        card::{card, card_content, card_header, card_title},
+        card::{card, card_content, card_description, card_header, card_title},
         table::{table, table_body, table_cell, table_head, table_header, table_row},
     },
     data,
@@ -83,6 +83,7 @@ async fn metrics_page(cx: &Cx) -> Result<impl View> {
 
     let mut series = Vec::new();
     let mut bucket_secs = 0;
+    let mut resolution_secs = 0;
     if let Some(name) = &selected {
         let query = MetricSeriesQuery {
             source_id: id,
@@ -95,6 +96,7 @@ async fn metrics_page(cx: &Cx) -> Result<impl View> {
         };
         let result = st.backend.query_metric_series(&query).await?;
         bucket_secs = result.bucket_secs;
+        resolution_secs = result.resolution_secs;
         series = result
             .series
             .into_iter()
@@ -181,7 +183,14 @@ async fn metrics_page(cx: &Cx) -> Result<impl View> {
             button(attrs: attributes! { type="submit" }, "Show")
         </form>
         card(
-            card_header(card_title((&title)))
+            card_header(
+                card_title((&title))
+                if resolution_secs > 0 {
+                    card_description(
+                        "Read from " (bucket_label(resolution_secs)) " rollups."
+                    )
+                }
+            )
             card_content(chart(series: series, kind: Kind::Line, label: chart_label))
         )
         if !catalog.is_empty() {
