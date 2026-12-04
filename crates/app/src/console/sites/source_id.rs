@@ -53,7 +53,7 @@ const TABS: [(Tab, &str, &str, bool); 9] = [
     (Tab::Events, "Events", "/events", false),
     (Tab::Funnels, "Funnels", "/funnels", true),
     (Tab::Campaigns, "Campaigns", "/campaigns", true),
-    (Tab::Alerts, "Alerts", "/alerts", true),
+    (Tab::Alerts, "Alerts", "/alerts", false),
     (Tab::Keys, "Keys", "/keys", false),
     (Tab::Settings, "Settings", "/settings", false),
 ];
@@ -84,6 +84,20 @@ async fn source_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                         (&source.domain)
                     }
                 </span>
+                // Client-side: hidden until the element runs, choice kept
+                // in the browser.
+                <stoma-refresh class="ml-auto hidden items-center gap-2 text-sm text-muted-foreground data-ready:inline-flex">
+                    <label for="auto-refresh">"Auto-refresh"</label>
+                    <select
+                        id="auto-refresh"
+                        class="h-8 rounded-md border border-input bg-transparent px-2 text-sm text-foreground"
+                    >
+                        <option value="0">"Off"</option>
+                        <option value="30">"30 s"</option>
+                        <option value="60">"1 min"</option>
+                        <option value="300">"5 min"</option>
+                    </select>
+                </stoma-refresh>
             </div>
             <nav
                 class="mt-4 flex gap-1 overflow-x-auto border-b border-border"

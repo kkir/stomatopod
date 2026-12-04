@@ -522,8 +522,13 @@ impl MetaStore for SqliteMeta {
             )
             .map_err(StoreError::db)?;
             // Real rows in analytics_alerts so the Alerts UI lists them and
-            // users can disable or delete any they do not want.
-            insert_default_alerts(conn, site.id)
+            // users can disable or delete any they do not want. The starter
+            // rules watch pageviews, so only websites get them.
+            if site.kind == SourceKind::Web {
+                insert_default_alerts(conn, site.id)
+            } else {
+                Ok(())
+            }
         })
     }
 

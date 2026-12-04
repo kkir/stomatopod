@@ -386,6 +386,11 @@ async fn metrics_page_charts_a_metric_split_by_tag() {
         html.contains("cpu.usage, avg per"),
         "picks the first metric: {html}"
     );
+    // Times carry epoch seconds so the chart element shows local time.
+    assert!(html.contains(r#"data-fmt="time""#), "{html}");
+    assert!(html.contains("data-ts="), "{html}");
+    // Every source page offers auto-refresh.
+    assert!(html.contains("<stoma-refresh"), "{html}");
 
     let (_, html) = get(
         &ctx,

@@ -8,6 +8,61 @@ type ChartOptions = {
   onActiveChange?: (active: number | null, details: ChangeDetails<Reason>) => void
 }
 
+/** Formats for `data-fmt` on axis labels, in the viewer's time zone. */
+const FORMATS: Record<string, Intl.DateTimeFormatOptions> = {
+  time: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
+  day: { month: "short", day: "numeric" },
+  month: { year: "numeric", month: "2-digit" },
+  datetime: {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  },
+}
+
+/** Format for a point's time in the readout. */
+const POINT: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZoneName: "short",
+}
+
+/**
+ * Rewrite times the server rendered in UTC into the viewer's time zone:
+ * axis labels with `data-ts` (epoch seconds) and `data-fmt`, and each mark's
+ * `data-time` from its `data-ts`. Without JavaScript the UTC text stays.
+ */
+function localize(root: Element, locale?: string, timeZone?: string) {
+  const fmt = (options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale, { ...options, timeZone })
+  const formatters = new Map<string, Intl.DateTimeFormat>()
+  const point = fmt(POINT)
+  for (const el of root.querySelectorAll<SVGElement | HTMLElement>("[data-ts]")) {
+    const ms = Number(el.dataset.ts) * 1000
+    if (!Number.isFinite(ms)) continue
+    const kind = el.dataset.fmt
+    if (kind && kind in FORMATS) {
+      let f = formatters.get(kind)
+      if (!f) {
+        f = fmt(FORMATS[kind])
+        formatters.set(kind, f)
+      }
+      el.textContent = f.format(ms)
+    } else if (el.dataset.time !== undefined) {
+      el.dataset.time = point.format(ms)
+    }
+  }
+}
+
 const marksAt = (root: Element, x: number) => root.querySelectorAll<SVGElement>(`[data-x="${x}"]`)
 
 function readout(root: Element, x: number | null) {
@@ -79,6 +134,7 @@ const chart = definePrimitive({
         pointerleave: (event, { api }) => api.show(null, "pointer-leave", event),
       },
       bind: (el, part) => {
+        localize(el)
         const paint = () => {
           const x = part.store.get().active
           for (const mark of el.querySelectorAll("[data-active]")) mark.removeAttribute("data-active")
@@ -110,4 +166,4 @@ createParts(chart, {
   readout: { tag: "stoma-chart-readout", display: "block" },
 })
 
-export { chart, nearest, readout, type ChartOptions }
+export { chart, localize, nearest, readout, type ChartOptions }
