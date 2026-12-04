@@ -9,6 +9,7 @@ use chrono::{Duration, Utc};
 use http::Method;
 use serde::Deserialize;
 use serde_json::json;
+use stomatopod_core::domain::site::SourceKind;
 use stomatopod_core::query::pageviews::TimeRange;
 use topcoat::{
     Result,
@@ -108,7 +109,19 @@ struct AlertsQuery {
 #[page(with(Tab::Alerts))]
 async fn alerts_page(cx: &Cx) -> Result<impl View> {
     let q = query_params::<AlertsQuery>(cx)?;
-    let family = q.new.clone().unwrap_or_else(|| "metric".into());
+    let family = match q.new.clone() {
+        Some(f) => f,
+        // Websites mostly want traffic alerts; other sources have metrics.
+        None => {
+            let source = data::source(cx, *source_id(cx)?).await?;
+            if source.kind == SourceKind::Web {
+                "traffic"
+            } else {
+                "metric"
+            }
+            .into()
+        }
+    };
     render(cx, None, family).await
 }
 
