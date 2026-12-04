@@ -249,7 +249,22 @@ fn format_trigger(t: &IncidentTrigger) -> String {
             alert_type,
             value,
             threshold,
-        } => format!("{alert_type} (value {value:.1}, threshold {threshold:.1})"),
+            summary,
+        } => match summary {
+            Some(s) => format!("{alert_type}: {s} (value {})", fmt_value(*value)),
+            None => format!("{alert_type} (value {value:.1}, threshold {threshold:.1})"),
+        },
+    }
+}
+
+/// Up to three decimals, without trailing zeros (`1234`, `0.125`, `99.5`).
+fn fmt_value(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.to_string()
     }
 }
 
@@ -273,6 +288,7 @@ mod tests {
             source: "analytics".into(),
             trigger: IncidentTrigger::AnalyticsAlert {
                 alert_type: "traffic_spike".into(),
+                summary: None,
                 value: 200.0,
                 threshold: 100.0,
             },
@@ -287,6 +303,23 @@ mod tests {
         assert_eq!(p["agent_id"], "analytics");
         assert_eq!(p["trigger_kind"], "analytics_alert");
         assert!(p["trigger"].as_str().unwrap().contains("traffic_spike"));
+    }
+
+    #[test]
+    fn summary_reads_as_a_sentence() {
+        let mut inc = mock_incident();
+        inc.trigger = IncidentTrigger::AnalyticsAlert {
+            alert_type: "metric_threshold".into(),
+            summary: Some("avg of cpu.usage over 5 min above 90".into()),
+            value: 93.25,
+            threshold: 90.0,
+        };
+        assert_eq!(
+            incident_payload(&inc)["trigger"],
+            "metric_threshold: avg of cpu.usage over 5 min above 90 (value 93.25)"
+        );
+        assert_eq!(fmt_value(1234.0), "1234");
+        assert_eq!(fmt_value(-0.0001), "0");
     }
 
     #[test]

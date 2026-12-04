@@ -229,3 +229,161 @@ async fn prune_drops_old_metric_partitions() {
         .unwrap()
         .is_empty());
 }
+
+/// Files in one partition directory.
+fn parquet_names(dir: &std::path::Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.ends_with(".parquet"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn coarse_buckets_read_rollups() {
+    let (_dir, backend, source) = seeded().await;
+
+    // One-minute buckets come from the 1m rollup, with the same numbers.
+    let avg = backend
+        .query_metric_series(&query(source, MetricAgg::Avg))
+        .await
+        .unwrap();
+    assert_eq!(avg.resolution_secs, 60);
+    assert!((avg.series[0].points[0].value - 70.0 / 3.0).abs() < 1e-9);
+
+    // Hour buckets read the 1h rollup.
+    let mut q = query(source, MetricAgg::Sum);
+    q.bucket_secs = 3600;
+    let hourly = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(hourly.resolution_secs, 3600);
+    assert_eq!(hourly.series[0].points.len(), 1);
+    assert_eq!(hourly.series[0].points[0].value, 150.0);
+    let mut q = query(source, MetricAgg::Min);
+    q.bucket_secs = 3600;
+    q.group_by = Some("host".into());
+    let mins = backend.query_metric_series(&q).await.unwrap();
+    let mins: Vec<f64> = mins.series.iter().map(|s| s.points[0].value).collect();
+    assert_eq!(mins, vec![10.0, 40.0]);
+
+    // Buckets that don't divide into minutes read raw points.
+    let mut q = query(source, MetricAgg::Count);
+    q.bucket_secs = 30;
+    let raw = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(raw.resolution_secs, 0);
+    let total: f64 = raw.series[0].points.iter().map(|p| p.value).sum();
+    assert_eq!(total, 5.0);
+}
+
+#[tokio::test]
+async fn zero_bucket_is_one_value_for_the_range() {
+    let (_dir, backend, source) = seeded().await;
+    let mut q = query(source, MetricAgg::Max);
+    q.bucket_secs = 0;
+    q.range = TimeRange {
+        start: base() + chrono::Duration::seconds(20),
+        end: base() + chrono::Duration::seconds(75),
+    };
+    let r = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(r.resolution_secs, 0);
+    assert_eq!(r.series[0].points.len(), 1);
+    assert_eq!(r.series[0].points[0].ts, q.range.start);
+    // Points at 30s (20), 70s (30); the 10s and 80s points fall outside.
+    assert_eq!(r.series[0].points[0].value, 30.0);
+}
+
+#[tokio::test]
+async fn compaction_merges_closed_days_and_outlives_raw() {
+    let (dir, backend, source) = seeded().await;
+    // A second flush for the same day: more partial files.
+    backend
+        .ingest_metrics(vec![point(
+            source,
+            "cpu.usage",
+            120,
+            60.0,
+            &[("host", "a")],
+        )])
+        .await
+        .unwrap();
+    let day = dir
+        .path()
+        .join("rollups-1m")
+        .join(source.to_string())
+        .join("date=2026-11-30");
+    for _ in 0..50 {
+        if parquet_names(&day).len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(parquet_names(&day).len() >= 2);
+
+    let mut q = query(source, MetricAgg::Sum);
+    q.bucket_secs = 3600;
+    let before = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(before.series[0].points[0].value, 210.0);
+
+    // The day is closed: rebuild it from raw into one compacted file.
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let stats =
+        stomatopod_store::embedded::rollups::compact(dir.path(), today, &backend.flush_lock)
+            .await
+            .unwrap();
+    assert_eq!(stats.rebuilt, 2, "one per level");
+    let files = parquet_names(&day);
+    assert_eq!(files.len(), 1);
+    assert!(files[0].starts_with("c-"));
+    let after = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(after.series, before.series);
+
+    // A second pass has nothing to do.
+    let again =
+        stomatopod_store::embedded::rollups::compact(dir.path(), today, &backend.flush_lock)
+            .await
+            .unwrap();
+    assert_eq!(again.rebuilt + again.merged, 0);
+
+    // Raw points go; hourly charts still work from the rollup.
+    backend
+        .prune_raw_metrics_before(base() + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    let rolled = backend.query_metric_series(&q).await.unwrap();
+    assert_eq!(rolled.series, before.series);
+    let mut raw_q = query(source, MetricAgg::Sum);
+    raw_q.bucket_secs = 30;
+    assert!(backend
+        .query_metric_series(&raw_q)
+        .await
+        .unwrap()
+        .series
+        .is_empty());
+    // Long-range catalog reads the hourly rollup too.
+    let long = TimeRange {
+        start: base() - chrono::Duration::days(7),
+        end: base() + chrono::Duration::days(1),
+    };
+    let list = backend.list_metrics(source, &long).await.unwrap();
+    assert_eq!(list[0].name, "cpu.usage");
+    assert_eq!(list[0].points, 6);
+}
+
+#[tokio::test]
+async fn sql_sees_rollup_tables() {
+    let (_dir, backend, source) = seeded().await;
+    let r = backend
+        .run_sql(
+            source,
+            "SELECT CAST(SUM(value_count) AS BIGINT) AS n, MAX(value_max) AS mx FROM metrics_1h WHERE name = 'cpu.usage'",
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.rows[0]["n"], serde_json::json!(5));
+    assert_eq!(r.rows[0]["mx"], serde_json::json!(50.0));
+}

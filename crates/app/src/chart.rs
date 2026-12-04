@@ -84,13 +84,15 @@ pub fn compact(v: f64) -> String {
     format!("{s}{suffix}")
 }
 
-fn time_label(t: DateTime<Utc>, span_secs: i64) -> String {
+/// An axis label in UTC, and the `data-fmt` the chart element uses to
+/// rewrite it in the viewer's time zone.
+fn time_label(t: DateTime<Utc>, span_secs: i64) -> (String, &'static str) {
     if span_secs <= 2 * 86_400 {
-        t.format("%H:%M").to_string()
+        (t.format("%H:%M").to_string(), "time")
     } else if span_secs <= 400 * 86_400 {
-        t.format("%b %-d").to_string()
+        (t.format("%b %-d").to_string(), "day")
     } else {
-        t.format("%Y-%m").to_string()
+        (t.format("%Y-%m").to_string(), "month")
     }
 }
 
@@ -101,13 +103,16 @@ struct Mark {
     h: f64,
     /// Index of this mark's timestamp among all distinct timestamps.
     slot: usize,
+    /// Epoch seconds, for the viewer's local time.
+    ts: i64,
     time: String,
     value: String,
 }
 
 struct Layout {
     y_ticks: Vec<(f64, String)>,
-    x_ticks: Vec<(f64, String)>,
+    /// Position, UTC label, epoch seconds and local format.
+    x_ticks: Vec<(f64, String, i64, &'static str)>,
     lines: Vec<(usize, String, Vec<Mark>)>,
     /// Number of distinct timestamps.
     slots: usize,
@@ -174,7 +179,8 @@ fn layout(series: &[Series], kind: Kind) -> Option<Layout> {
         .map(|i| {
             let t = start + ((end - start) as f64 * (i as f64 + 0.5) / 5.0) as i64;
             let dt = DateTime::<Utc>::from_timestamp(t, 0).unwrap_or_default();
-            (x(t), time_label(dt, end - start))
+            let (label, fmt) = time_label(dt, end - start);
+            (x(t), label, t, fmt)
         })
         .collect();
 
@@ -204,6 +210,7 @@ fn layout(series: &[Series], kind: Kind) -> Option<Layout> {
                             w: 0.0,
                             h: 0.0,
                             slot,
+                            ts: t.timestamp(),
                             time,
                             value,
                         },
@@ -216,6 +223,7 @@ fn layout(series: &[Series], kind: Kind) -> Option<Layout> {
                                 w: bar_w,
                                 h: (bottom - top).max(0.5),
                                 slot,
+                                ts: t.timestamp(),
                                 time,
                                 value,
                             }
@@ -291,8 +299,10 @@ pub async fn chart(cx: &Cx, series: Vec<Series>, kind: Kind, label: String) -> R
                             (text)
                         </text>
                     }
-                    for (xx, text) in l.x_ticks {
+                    for (xx, text, ts, fmt) in l.x_ticks {
                         <text
+                            data-ts=(ts)
+                            data-fmt=(fmt)
                             x=(format!("{xx:.1}"))
                             y=(H - 8.0)
                             text-anchor="middle"
@@ -320,6 +330,7 @@ pub async fn chart(cx: &Cx, series: Vec<Series>, kind: Kind, label: String) -> R
                                         fill="currentColor"
                                         class="data-active:[r:5px]"
                                         data-x=(m.slot)
+                                        data-ts=(m.ts)
                                         data-time=(m.time)
                                         data-value=(m.value)
                                     ></circle>
@@ -335,6 +346,7 @@ pub async fn chart(cx: &Cx, series: Vec<Series>, kind: Kind, label: String) -> R
                                         fill="currentColor"
                                         class="data-active:opacity-60"
                                         data-x=(m.slot)
+                                        data-ts=(m.ts)
                                         data-time=(m.time)
                                         data-value=(m.value)
                                     ></rect>

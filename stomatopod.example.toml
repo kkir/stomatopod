@@ -43,6 +43,13 @@ allow_ephemeral = false
 # Drop analytics events older than N days. 0 (default) keeps forever.
 # Deletes Hive date= Parquet partitions older than the cutoff.
 # retention_days = 365
+# Metric rollups: 1-minute and 1-hour aggregates per series, written on flush
+# and compacted in the background, so charts over days or weeks stay fast.
+# SQL sees them as the tables metrics_1m and metrics_1h.
+metric_rollups = true
+# Drop raw metric points older than N days but keep the rollups (until
+# retention_days). 0 (default) keeps raw points as long as everything else.
+# metric_raw_retention_days = 14
 
 # Optional MaxMind GeoLite2-City database for country/region lookup.
 [geo]

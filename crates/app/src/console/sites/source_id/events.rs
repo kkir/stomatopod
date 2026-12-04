@@ -122,7 +122,18 @@ async fn events_page(cx: &Cx) -> Result<impl View> {
                             table_row(
                                 table_cell(
                                     attrs: attributes! { class="whitespace-nowrap tabular-nums" },
-                                    (time(r.get("timestamp")))
+                                    match data::time_cell(r.get("timestamp")) {
+                                        Some(t) => {
+                                            <time
+                                                datetime=(t.to_rfc3339())
+                                                data-ts=(t.timestamp())
+                                                data-fmt="datetime"
+                                            >
+                                                (t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                                            </time>
+                                        }
+                                        None => { (data::cell(r.get("timestamp"))) }
+                                    }
                                 )
                                 table_cell(
                                     attrs: attributes! { class="font-mono" },
@@ -144,12 +155,4 @@ async fn events_page(cx: &Cx) -> Result<impl View> {
             </div>
         }
     })
-}
-
-/// `2026-12-03 14:05:09 UTC`.
-fn time(v: Option<&serde_json::Value>) -> String {
-    match data::time_cell(v) {
-        Some(t) => t.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-        None => data::cell(v),
-    }
 }

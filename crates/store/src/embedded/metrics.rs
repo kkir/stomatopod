@@ -53,7 +53,12 @@ use stomatopod_core::{
     },
 };
 
-use super::{buffer::Buffer, util::ulid_to_str, wal::MetricsWal};
+use super::{
+    buffer::Buffer,
+    rollups::{self, rollup_schema, Level},
+    util::ulid_to_str,
+    wal::MetricsWal,
+};
 
 pub type MetricBuffer = Buffer<MetricPoint>;
 
@@ -107,17 +112,29 @@ pub fn points_to_record_batch(points: &[MetricPoint]) -> Result<RecordBatch> {
 // ---------------------------------------------------------------------------
 
 pub struct MetricsWriter {
-    data_dir: PathBuf,
+    /// The storage data dir; raw points go to `<base>/metrics`.
+    base: PathBuf,
     flush_rows: usize,
     flush_interval_s: u64,
+    /// Also write 1-minute and 1-hour rollup partials on every flush.
+    rollups: bool,
+    lock: rollups::FlushLock,
 }
 
 impl MetricsWriter {
-    pub fn new(data_dir: PathBuf, flush_rows: usize, flush_interval_s: u64) -> Self {
+    pub fn new(
+        base: PathBuf,
+        flush_rows: usize,
+        flush_interval_s: u64,
+        rollups: bool,
+        lock: rollups::FlushLock,
+    ) -> Self {
         Self {
-            data_dir,
+            base,
             flush_rows,
             flush_interval_s,
+            rollups,
+            lock,
         }
     }
 
@@ -209,12 +226,17 @@ impl MetricsWriter {
         reader: &MetricsReader,
     ) -> Result<()> {
         // Hive-style `date=` directory so DataFusion's listing table descends.
-        let dir = self.data_dir.join(source_id).join(format!("date={day}"));
+        let dir = self
+            .base
+            .join(rollups::RAW_DIR)
+            .join(source_id)
+            .join(format!("date={day}"));
         tokio::fs::create_dir_all(&dir).await?;
         let part_id = Ulid::new().to_string();
         let tmp_path = dir.join(format!("{part_id}.tmp"));
         let final_path = dir.join(format!("{part_id}.parquet"));
         let batch = points_to_record_batch(points)?;
+        let _guard = self.lock.lock().await;
         let props = WriterProperties::builder()
             .set_writer_version(WriterVersion::PARQUET_2_0)
             .set_compression(Compression::SNAPPY)
@@ -229,6 +251,11 @@ impl MetricsWriter {
             Ok(())
         })
         .await??;
+        // Partials after raw: a crash in between leaves rollups short, and the
+        // day's compaction rebuilds them from raw.
+        if self.rollups {
+            rollups::write_partials(&self.base, source_id, day, points).await?;
+        }
         reader.ensure_registered(source_id).await?;
         info!(
             "Flushed {} metric points → metrics/{source_id}/{day}/{part_id}.parquet",
@@ -242,14 +269,51 @@ impl MetricsWriter {
 // Reader
 // ---------------------------------------------------------------------------
 
-pub struct MetricsReader {
-    ctx: SessionContext,
-    data_dir: PathBuf,
-    registered: RwLock<HashSet<String>>,
+/// Which stored table a query reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tier {
+    Raw,
+    Rollup(Level),
 }
 
-fn table_name(source_id: &str) -> String {
-    format!("metrics_{}", source_id.replace('-', "_"))
+impl Tier {
+    const ALL: [Tier; 3] = [
+        Tier::Raw,
+        Tier::Rollup(Level::Minute),
+        Tier::Rollup(Level::Hour),
+    ];
+
+    fn dir_name(self) -> &'static str {
+        match self {
+            Tier::Raw => rollups::RAW_DIR,
+            Tier::Rollup(l) => l.dir_name(),
+        }
+    }
+
+    fn schema(self) -> SchemaRef {
+        match self {
+            Tier::Raw => metric_schema(),
+            Tier::Rollup(_) => rollup_schema(),
+        }
+    }
+
+    fn table(self, source_id: &str) -> String {
+        let id = source_id.replace('-', "_");
+        match self {
+            Tier::Raw => format!("metrics_{id}"),
+            Tier::Rollup(Level::Minute) => format!("metrics_1m_{id}"),
+            Tier::Rollup(Level::Hour) => format!("metrics_1h_{id}"),
+        }
+    }
+}
+
+pub struct MetricsReader {
+    ctx: SessionContext,
+    /// The storage data dir (raw points in `metrics/`, rollups beside it).
+    base: PathBuf,
+    /// Read rollups for coarse buckets.
+    rollups: bool,
+    registered: RwLock<HashSet<(Tier, String)>>,
 }
 
 /// Single-quote a SQL string literal. Names are validated before they get
@@ -350,19 +414,21 @@ fn from_micros(us: i64) -> DateTime<Utc> {
 }
 
 impl MetricsReader {
-    pub async fn new(data_dir: PathBuf) -> Result<Self> {
+    pub async fn new(base: PathBuf, rollups: bool) -> Result<Self> {
         let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(2));
         let reader = Self {
             ctx,
-            data_dir: data_dir.clone(),
+            base,
+            rollups,
             registered: RwLock::new(HashSet::new()),
         };
-        if data_dir.exists() {
-            let mut entries = tokio::fs::read_dir(&data_dir).await?;
+        let raw = reader.base.join(rollups::RAW_DIR);
+        if raw.exists() {
+            let mut entries = tokio::fs::read_dir(&raw).await?;
             while let Some(entry) = entries.next_entry().await? {
                 if entry.file_type().await?.is_dir() {
                     let id = entry.file_name().to_string_lossy().to_string();
-                    if let Err(e) = reader.register(&id).await {
+                    if let Err(e) = reader.ensure_registered(&id).await {
                         warn!("Could not register metrics for source {id}: {e}");
                     }
                 }
@@ -371,18 +437,32 @@ impl MetricsReader {
         Ok(reader)
     }
 
+    /// Register every table (raw and rollups) the source has files for.
     pub async fn ensure_registered(&self, source_id: &str) -> Result<()> {
-        if self.registered.read().contains(source_id) {
-            return Ok(());
+        for tier in Tier::ALL {
+            if matches!(tier, Tier::Rollup(_)) && !self.rollups {
+                continue;
+            }
+            if self
+                .registered
+                .read()
+                .contains(&(tier, source_id.to_string()))
+            {
+                continue;
+            }
+            self.register(tier, source_id).await?;
         }
-        self.register(source_id).await
+        Ok(())
     }
 
-    async fn available(&self, source_id: &str) -> Result<bool, StoreError> {
+    async fn available(&self, tier: Tier, source_id: &str) -> Result<bool, StoreError> {
         self.ensure_registered(source_id)
             .await
             .map_err(StoreError::db)?;
-        Ok(self.registered.read().contains(source_id))
+        Ok(self
+            .registered
+            .read()
+            .contains(&(tier, source_id.to_string())))
     }
 
     async fn has_parquet(dir: &std::path::Path) -> Result<bool> {
@@ -403,8 +483,8 @@ impl MetricsReader {
         Ok(false)
     }
 
-    async fn register(&self, source_id: &str) -> Result<()> {
-        let dir = self.data_dir.join(source_id);
+    async fn register(&self, tier: Tier, source_id: &str) -> Result<()> {
+        let dir = self.base.join(tier.dir_name()).join(source_id);
         if !dir.exists() || !Self::has_parquet(&dir).await? {
             return Ok(());
         }
@@ -418,19 +498,41 @@ impl MetricsReader {
         // Fixed schema (no inference) so every partition reads the same way.
         let config = ListingTableConfig::new(url)
             .with_listing_options(options)
-            .with_schema(metric_schema());
+            .with_schema(tier.schema());
         let table = ListingTable::try_new(config)?;
-        self.ctx
-            .register_table(table_name(source_id), Arc::new(table))?;
-        self.registered.write().insert(source_id.to_string());
-        info!("Registered DataFusion table: {}", table_name(source_id));
+        let name = tier.table(source_id);
+        // Two callers can race to register the same table (the writer after a
+        // flush and a query); registering over an existing name is an error.
+        let _ = self.ctx.deregister_table(name.as_str());
+        self.ctx.register_table(name.as_str(), Arc::new(table))?;
+        self.registered
+            .write()
+            .insert((tier, source_id.to_string()));
+        info!("Registered DataFusion table: {name}");
         Ok(())
     }
 
     async fn reregister(&self, source_id: &str) -> Result<()> {
-        let _ = self.ctx.deregister_table(table_name(source_id));
-        self.registered.write().remove(source_id);
-        self.register(source_id).await
+        for tier in Tier::ALL {
+            let _ = self.ctx.deregister_table(tier.table(source_id));
+            self.registered
+                .write()
+                .remove(&(tier, source_id.to_string()));
+        }
+        self.ensure_registered(source_id).await
+    }
+
+    /// The table to read for a query with this bucket width: the coarsest
+    /// rollup that divides it, when that rollup exists for the source.
+    async fn tier_for(&self, source_id: &str, bucket_secs: u32) -> Result<Tier, StoreError> {
+        if self.rollups {
+            if let Some(level) = Level::for_bucket(bucket_secs) {
+                if self.available(Tier::Rollup(level), source_id).await? {
+                    return Ok(Tier::Rollup(level));
+                }
+            }
+        }
+        Ok(Tier::Raw)
     }
 
     async fn sql(&self, sql: &str) -> Result<Vec<RecordBatch>, StoreError> {
@@ -443,35 +545,66 @@ impl MetricsReader {
         q: &MetricSeriesQuery,
     ) -> Result<MetricSeriesResult, StoreError> {
         validate_metric_name(&q.name).map_err(|e| StoreError::query(e.to_string()))?;
-        let bucket_secs = q.bucket_secs.max(1);
+        // 0 means one bucket for the whole range (used by alerts).
+        let single = q.bucket_secs == 0;
+        let bucket_secs = if single {
+            let span = (q.range.end - q.range.start).num_seconds().max(1);
+            u32::try_from(span).unwrap_or(u32::MAX)
+        } else {
+            q.bucket_secs
+        };
+        let source = q.source_id.to_string();
+        let tier = if single {
+            Tier::Raw
+        } else {
+            self.tier_for(&source, bucket_secs).await?
+        };
         let mut result = MetricSeriesResult {
             name: q.name.clone(),
             agg: q.agg,
             bucket_secs,
+            resolution_secs: match tier {
+                Tier::Raw => 0,
+                Tier::Rollup(l) => l.secs(),
+            },
             series: Vec::new(),
         };
-        let source = q.source_id.to_string();
-        if !self.available(&source).await? {
+        if !self.available(tier, &source).await? {
             return Ok(result);
         }
+        let start = q.range.start.timestamp_micros();
+        let bucket = if single {
+            format!("to_timestamp_micros({start})")
+        } else {
+            format!(
+                "date_bin(INTERVAL '{bucket_secs} seconds', \"timestamp\", TIMESTAMP '1970-01-01T00:00:00Z')"
+            )
+        };
+        let (aggs, start) = match tier {
+            Tier::Raw => (
+                "SUM(value) AS s, CAST(COUNT(value) AS BIGINT) AS c, MIN(value) AS mn, MAX(value) AS mx",
+                start,
+            ),
+            // Whole rollup buckets: start from the bucket holding range.start.
+            Tier::Rollup(level) => (
+                "SUM(value_sum) AS s, CAST(SUM(value_count) AS BIGINT) AS c, MIN(value_min) AS mn, MAX(value_max) AS mx",
+                rollups::floor(q.range.start, level).timestamp_micros(),
+            ),
+        };
         let sql = format!(
             r#"
             SELECT
-                date_bin(INTERVAL '{bucket_secs} seconds', "timestamp", TIMESTAMP '1970-01-01T00:00:00Z') AS bucket,
+                {bucket} AS bucket,
                 CAST(tags AS VARCHAR) AS tags,
-                SUM(value) AS s,
-                CAST(COUNT(value) AS BIGINT) AS c,
-                MIN(value) AS mn,
-                MAX(value) AS mx
+                {aggs}
             FROM {table}
             WHERE CAST(name AS VARCHAR) = {name}
               AND "timestamp" >= to_timestamp_micros({start})
               AND "timestamp" <= to_timestamp_micros({end})
             GROUP BY 1, 2
             "#,
-            table = table_name(&source),
+            table = tier.table(&source),
             name = sql_str(&q.name),
-            start = q.range.start.timestamp_micros(),
             end = q.range.end.timestamp_micros(),
         );
         let batches = self.sql(&sql).await?;
@@ -536,15 +669,26 @@ impl MetricsReader {
         range: &TimeRange,
     ) -> Result<Vec<MetricInfo>, StoreError> {
         let source = source_id.to_string();
-        if !self.available(&source).await? {
+        // Ranges over two days read hourly rollups when the source has them.
+        let long = range.end - range.start > chrono::Duration::days(2);
+        let tier = if long {
+            self.tier_for(&source, Level::Hour.secs()).await?
+        } else {
+            Tier::Raw
+        };
+        if !self.available(tier, &source).await? {
             return Ok(Vec::new());
         }
+        let (count, start) = match tier {
+            Tier::Raw => ("COUNT(*)", range.start),
+            Tier::Rollup(level) => ("SUM(value_count)", rollups::floor(range.start, level)),
+        };
         let sql = format!(
             r#"
             SELECT
                 CAST(name AS VARCHAR) AS name,
                 CAST(tags AS VARCHAR) AS tags,
-                CAST(COUNT(*) AS BIGINT) AS c,
+                CAST({count} AS BIGINT) AS c,
                 MIN("timestamp") AS first_seen,
                 MAX("timestamp") AS last_seen
             FROM {table}
@@ -552,8 +696,8 @@ impl MetricsReader {
               AND "timestamp" <= to_timestamp_micros({end})
             GROUP BY 1, 2
             "#,
-            table = table_name(&source),
-            start = range.start.timestamp_micros(),
+            table = tier.table(&source),
+            start = start.timestamp_micros(),
             end = range.end.timestamp_micros(),
         );
         let batches = self.sql(&sql).await?;
@@ -597,43 +741,49 @@ impl MetricsReader {
             .collect())
     }
 
-    /// Drop `date=` partitions strictly older than `cutoff`.
+    /// Drop raw and rollup `date=` partitions strictly older than `cutoff`.
     pub async fn prune_before(&self, cutoff: DateTime<Utc>) -> Result<u64, StoreError> {
+        self.prune_tiers(cutoff, &Tier::ALL).await
+    }
+
+    /// Drop only raw-point partitions older than `cutoff`; rollups stay.
+    pub async fn prune_raw_before(&self, cutoff: DateTime<Utc>) -> Result<u64, StoreError> {
+        self.prune_tiers(cutoff, &[Tier::Raw]).await
+    }
+
+    async fn prune_tiers(&self, cutoff: DateTime<Utc>, tiers: &[Tier]) -> Result<u64, StoreError> {
         let cutoff_day = cutoff.date_naive();
-        if !self.data_dir.exists() {
-            return Ok(0);
-        }
         let mut removed = 0u64;
-        let mut touched = Vec::new();
-        let mut sources = tokio::fs::read_dir(&self.data_dir)
-            .await
-            .map_err(StoreError::db)?;
-        while let Some(src) = sources.next_entry().await.map_err(StoreError::db)? {
-            if !src.file_type().await.map_err(StoreError::db)?.is_dir() {
+        let mut touched = BTreeSet::new();
+        for tier in tiers {
+            let root = self.base.join(tier.dir_name());
+            if !root.exists() {
                 continue;
             }
-            let mut parts = tokio::fs::read_dir(src.path())
-                .await
-                .map_err(StoreError::db)?;
-            let mut hit = false;
-            while let Some(part) = parts.next_entry().await.map_err(StoreError::db)? {
-                let name = part.file_name().to_string_lossy().to_string();
-                let Some(day) = name
-                    .strip_prefix("date=")
-                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-                else {
+            let mut sources = tokio::fs::read_dir(&root).await.map_err(StoreError::db)?;
+            while let Some(src) = sources.next_entry().await.map_err(StoreError::db)? {
+                if !src.file_type().await.map_err(StoreError::db)?.is_dir() {
                     continue;
-                };
-                if day < cutoff_day {
-                    tokio::fs::remove_dir_all(part.path())
-                        .await
-                        .map_err(StoreError::db)?;
-                    removed += 1;
-                    hit = true;
                 }
-            }
-            if hit {
-                touched.push(src.file_name().to_string_lossy().to_string());
+                let mut parts = tokio::fs::read_dir(src.path())
+                    .await
+                    .map_err(StoreError::db)?;
+                while let Some(part) = parts.next_entry().await.map_err(StoreError::db)? {
+                    let name = part.file_name().to_string_lossy().to_string();
+                    let Some(day) = name
+                        .strip_prefix("date=")
+                        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    else {
+                        continue;
+                    };
+                    if day < cutoff_day {
+                        tokio::fs::remove_dir_all(part.path())
+                            .await
+                            .map_err(StoreError::db)?;
+                        removed += 1;
+                        touched.insert(src.file_name().to_string_lossy().to_string());
+                    }
+                }
             }
         }
         for id in touched {

@@ -12,7 +12,7 @@ stomatopod-core = { path = "../core" }
 stomatopod-ingest = { path = "../ingest" }
 stomatopod-alerts = { path = "../alerts" }
 tokio = { workspace = true }
-axum = { version = "0.8", features = ["macros"] }
+axum = { version = "0.8", features = ["macros", "http2"] }
 axum-extra = { version = "0.10", features = ["cookie", "query"] }
 tower = { version = "0.5" }
 tower-http = { version = "0.6", features = ["compression-gzip", "decompression-gzip", "cors", "trace"] }
@@ -31,6 +31,10 @@ getrandom = "0.2"
 dashmap = "6"
 reqwest = { workspace = true }
 utoipa = { version = "5", features = ["chrono", "ulid"] }
+flate2 = "1"
+http-body-util = { workspace = true }
+http-body = "1"
+futures = "0.3"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 
 [dev-dependencies]

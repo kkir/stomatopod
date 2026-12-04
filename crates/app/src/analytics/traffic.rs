@@ -272,7 +272,7 @@ pub async fn overview(cx: &Cx, site: Site) -> Result<impl View> {
                 </div>
                 <div class="mt-6 border-t border-border pt-6">
                     chart(series: series, kind: Kind::Line, label: chart_label)
-                    <p class="mt-2 text-right text-xs text-muted-foreground">"Times in UTC"</p>
+                    <p class="mt-2 text-right text-xs text-muted-foreground">"Times in your time zone; days run midnight to midnight UTC."</p>
                 </div>
             )
         )

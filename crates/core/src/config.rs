@@ -65,6 +65,13 @@ pub struct StorageConfig {
     /// Drop event data older than this many days. `0` (default) keeps forever.
     /// Deletes Hive `date=` Parquet partitions older than the cutoff.
     pub retention_days: u64,
+    /// Keep 1-minute and 1-hour metric rollups so long ranges stay fast.
+    /// Default true.
+    pub metric_rollups: bool,
+    /// Drop raw metric points older than this many days while rollups stay
+    /// (until `retention_days`). `0` (default) keeps raw points as long as
+    /// everything else.
+    pub metric_raw_retention_days: u64,
 }
 
 impl Default for StorageConfig {
@@ -76,6 +83,8 @@ impl Default for StorageConfig {
             parquet_flush_interval_s: 30,
             allow_ephemeral: false,
             retention_days: 0,
+            metric_rollups: true,
+            metric_raw_retention_days: 0,
         }
     }
 }

@@ -215,7 +215,7 @@ test("settings: rename, destination, digest, and an alert", async ({ page }) => 
   await open(page, `/sites/${site.id}/alerts`);
   await page.getByLabel("Threshold (%)").fill("250");
   await page.getByRole("button", { name: "Add alert" }).click();
-  await expect(page.getByText(/250% more pageviews/)).toBeVisible();
+  await expect(page.getByText(/pageviews up 250%/)).toBeVisible();
 });
 
 test("password form checks the confirmation and the current password", async ({

@@ -1,6 +1,7 @@
-//! `stoma alerts` - manage analytics alerts (traffic spikes/drops, referrer spikes).
+//! `stoma alerts` - manage alerts: a metric crossing a threshold, event
+//! counts, a SQL value, or web traffic spikes and drops.
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::client::ApiClient;
 use crate::req::Req;
@@ -12,21 +13,11 @@ pub enum AlertsCommand {
         #[arg(long)]
         site: String,
     },
-    /// Create an alert (requires a write-capable key). Fires go to every
-    /// notification channel configured for the site.
-    Create {
-        #[arg(long)]
-        site: String,
-        /// Alert type, e.g. `traffic_spike` or `traffic_drop`.
-        #[arg(long = "type")]
-        alert_type: String,
-        /// Trigger threshold (percent).
-        #[arg(long)]
-        threshold: f64,
-        /// Evaluation window in minutes.
-        #[arg(long, default_value = "60")]
-        window: u32,
-    },
+    /// Create an alert. Fires go to every notification channel configured
+    /// for the site.
+    Create(AlertSpec),
+    /// Evaluate an alert against current data without saving it.
+    Preview(AlertSpec),
     /// Delete an alert by id.
     Delete {
         #[arg(long)]
@@ -46,22 +37,88 @@ pub enum AlertsCommand {
     },
 }
 
+/// The condition of an alert, shared by `create` and `preview`.
+#[derive(Args)]
+pub struct AlertSpec {
+    #[arg(long)]
+    site: String,
+    /// `metric_threshold`, `event_count`, `sql_value`, `traffic_spike`,
+    /// `traffic_drop` or `new_referrer_spike`.
+    #[arg(long = "type")]
+    alert_type: String,
+    /// Threshold: a value for metric, event count and SQL alerts, a percent
+    /// for traffic alerts.
+    #[arg(long, allow_negative_numbers = true)]
+    threshold: f64,
+    /// Evaluation window in minutes (default 5, or 60 for traffic alerts).
+    #[arg(long)]
+    window: Option<u32>,
+    /// Fire `above` (default) or `below` the threshold.
+    #[arg(long)]
+    op: Option<String>,
+    /// Metric alerts: the metric name.
+    #[arg(long)]
+    metric: Option<String>,
+    /// Metric alerts: avg (default), sum, min, max or count.
+    #[arg(long)]
+    agg: Option<String>,
+    /// Metric alerts: only points with this tag, as key=value (repeatable).
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    /// Event count alerts: count only this event name.
+    #[arg(long)]
+    event: Option<String>,
+    /// SQL alerts: the query whose first value is compared.
+    #[arg(long)]
+    sql: Option<String>,
+}
+
+impl AlertSpec {
+    fn body(&self) -> anyhow::Result<serde_json::Value> {
+        let mut body = serde_json::json!({
+            "type": self.alert_type,
+            "threshold": self.threshold,
+        });
+        if let Some(w) = self.window {
+            body["window_minutes"] = w.into();
+        }
+        for (key, v) in [
+            ("op", &self.op),
+            ("metric", &self.metric),
+            ("agg", &self.agg),
+            ("event", &self.event),
+            ("sql", &self.sql),
+        ] {
+            if let Some(v) = v {
+                body[key] = v.as_str().into();
+            }
+        }
+        if !self.tags.is_empty() {
+            let tags = self
+                .tags
+                .iter()
+                .map(|t| match t.split_once('=') {
+                    Some((k, v)) => Ok(serde_json::json!({"key": k, "value": v})),
+                    None => anyhow::bail!("--tag {t:?} should be key=value"),
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            body["tags"] = tags.into();
+        }
+        Ok(body)
+    }
+}
+
 pub fn build(cmd: &AlertsCommand) -> anyhow::Result<Req> {
     let req = match cmd {
         AlertsCommand::List { site } => Req::Get(format!("/api/v1/sites/{site}/analytics-alerts")),
-        AlertsCommand::Create {
-            site,
-            alert_type,
-            threshold,
-            window,
-        } => {
-            let body = serde_json::json!({
-                "type": alert_type,
-                "threshold": threshold,
-                "window_minutes": window,
-            });
-            Req::Post(format!("/api/v1/sites/{site}/analytics-alerts"), body)
-        }
+        AlertsCommand::Create(spec) => Req::Post(
+            format!("/api/v1/sites/{}/analytics-alerts", spec.site),
+            spec.body()?,
+        ),
+        AlertsCommand::Preview(spec) => Req::Post(
+            format!("/api/v1/sites/{}/analytics-alerts/preview", spec.site),
+            spec.body()?,
+        ),
         AlertsCommand::Delete { site, alert } => {
             Req::Delete(format!("/api/v1/sites/{site}/analytics-alerts/{alert}"))
         }
@@ -138,6 +195,58 @@ mod tests {
                 assert_eq!(body["threshold"], 200.0);
                 assert_eq!(body["window_minutes"], 60);
                 assert!(body.get("channel_id").is_none());
+            }
+            other => panic!("expected POST, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_metric_alert_with_tags() {
+        match build_args(&[
+            "create",
+            "--site",
+            "s",
+            "--type",
+            "metric_threshold",
+            "--metric",
+            "cpu.usage",
+            "--agg",
+            "max",
+            "--tag",
+            "host=a",
+            "--op",
+            "above",
+            "--threshold",
+            "90",
+        ]) {
+            Req::Post(_, body) => {
+                assert_eq!(body["metric"], "cpu.usage");
+                assert_eq!(body["agg"], "max");
+                assert_eq!(body["tags"][0]["key"], "host");
+                assert_eq!(body["tags"][0]["value"], "a");
+                assert!(body.get("window_minutes").is_none());
+            }
+            other => panic!("expected POST, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preview_posts_to_preview() {
+        match build_args(&[
+            "preview",
+            "--site",
+            "s",
+            "--type",
+            "sql_value",
+            "--sql",
+            "SELECT 1",
+            "--threshold",
+            "-1",
+        ]) {
+            Req::Post(path, body) => {
+                assert_eq!(path, "/api/v1/sites/s/analytics-alerts/preview");
+                assert_eq!(body["sql"], "SELECT 1");
+                assert_eq!(body["threshold"], -1.0);
             }
             other => panic!("expected POST, got {other:?}"),
         }

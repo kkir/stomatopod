@@ -5,7 +5,7 @@
   "description": "Web components for the Stomatopod console, built with UI SDK and bundled into ../assets.",
   "license": "AGPL-3.0-only",
   "scripts": {
-    "build": "esbuild src/stoma-chart.ts --bundle --format=esm --minify --target=es2022 --legal-comments=eof --banner:js=\"/* Generated from crates/app/web by npm run build. Includes @ui-sdk/core and @ui-sdk/web, Apache-2.0, see crates/app/web/LICENSE-ui-sdk. */\" --outfile=../assets/stoma-chart.js",
+    "build": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=eof --banner:js=\"/* Generated from crates/app/web by npm run build. Includes @ui-sdk/core and @ui-sdk/web, Apache-2.0, see crates/app/web/LICENSE-ui-sdk. */\" --outfile=../assets/stoma-chart.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

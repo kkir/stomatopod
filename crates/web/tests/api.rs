@@ -454,6 +454,7 @@ async fn webhook_alert_delivered_to_mock_sink() {
         site_id: site.id,
         source: "analytics".into(),
         trigger: IncidentTrigger::AnalyticsAlert {
+            summary: None,
             alert_type: "traffic_spike".into(),
             value: 200.0,
             threshold: 100.0,
@@ -2165,6 +2166,7 @@ async fn analytics_alert_fires_records_and_respects_cooldown() {
         config: AnalyticsAlertConfig {
             threshold: -1.0,
             window_minutes: 60,
+            ..Default::default()
         },
         enabled: true,
         created_at: Utc::now(),
@@ -4404,4 +4406,289 @@ async fn otlp_metrics_protobuf_gzip_and_json() {
     )
     .await;
     assert_eq!(json["rows"][0]["svc"], "checkout");
+}
+
+// ---- Metric, event count and SQL alerts ----
+
+#[tokio::test]
+async fn threshold_alerts_validate_preview_and_fire() {
+    use stomatopod_core::domain::{
+        alert_channel::{AlertChannel, AlertChannelKind},
+        metric::MetricPoint,
+    };
+
+    let ctx = setup_for_data().await;
+    let (site, token) = site_and_token(&ctx).await;
+    ctx.backend
+        .meta
+        .create_alert_channel(&AlertChannel {
+            id: Ulid::new(),
+            site_id: site.id,
+            kind: AlertChannelKind::Webhook,
+            url: "http://example.invalid/hook".into(),
+            secret: None,
+            created_at: Utc::now(),
+            last_error_at: None,
+        })
+        .await
+        .unwrap();
+
+    // Two hosts reporting cpu.usage in the last few minutes.
+    let now = Utc::now();
+    let pt = |secs_ago: i64, v: f64, host: &str| MetricPoint {
+        source_id: site.id,
+        name: "cpu.usage".into(),
+        timestamp: now - chrono::Duration::seconds(secs_ago),
+        value: v,
+        tags: [("host".to_string(), host.to_string())].into(),
+    };
+    ctx.backend
+        .ingest_metrics(vec![
+            pt(120, 50.0, "a"),
+            pt(60, 97.0, "a"),
+            pt(90, 10.0, "b"),
+        ])
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        let r = ctx
+            .backend
+            .run_sql(site.id, "SELECT count(*) AS n FROM metrics", 1)
+            .await
+            .unwrap();
+        if r.rows[0]["n"].as_u64() == Some(3) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let alerts = format!("/api/v1/sites/{}/analytics-alerts", site.id);
+    let preview = format!("{alerts}/preview");
+    let post = |uri: String, body: serde_json::Value| {
+        let state = ctx.state.clone();
+        let token = token.clone();
+        async move { send_json(state, "POST", &uri, &token, Some(body)).await }
+    };
+
+    // Max cpu on host a over 5 minutes is 97: fires above 90.
+    let metric = serde_json::json!({
+        "type": "metric_threshold", "metric": "cpu.usage", "agg": "max",
+        "tags": [{"key": "host", "value": "a"}],
+        "op": "above", "threshold": 90, "window_minutes": 5,
+    });
+    let (status, json) = post(preview.clone(), metric.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["value"], 97.0);
+    assert_eq!(json["fires"], true);
+    assert_eq!(
+        json["summary"],
+        "max of cpu.usage {host=a} over 5 min above 90"
+    );
+    // Host b stays under it.
+    let mut b = metric.clone();
+    b["tags"] = serde_json::json!([{"key": "host", "value": "b"}]);
+    let (_, json) = post(preview.clone(), b).await;
+    assert_eq!(json["value"], 10.0);
+    assert_eq!(json["fires"], false);
+
+    // No signups in the last hour: an "event count below 1" alert fires.
+    let events = serde_json::json!({
+        "type": "event_count", "event": "signup", "op": "below",
+        "threshold": 1, "window_minutes": 60,
+    });
+    let (_, json) = post(preview.clone(), events.clone()).await;
+    assert_eq!(json["value"], 0.0, "{json}");
+    assert_eq!(json["fires"], true);
+
+    // SQL value: the first column of the first row.
+    let sql = serde_json::json!({
+        "type": "sql_value", "op": "above", "threshold": 2,
+        "sql": "SELECT count(*) AS points FROM metrics WHERE name = 'cpu.usage'",
+    });
+    let (_, json) = post(preview.clone(), sql.clone()).await;
+    assert_eq!(json["value"], 3.0, "{json}");
+    assert_eq!(json["fires"], true);
+
+    // Validation: bad SQL, bad metric name, unknown op.
+    for bad in [
+        serde_json::json!({"type": "sql_value", "threshold": 1, "sql": "SELECT FROM"}),
+        serde_json::json!({"type": "sql_value", "threshold": 1}),
+        serde_json::json!({"type": "metric_threshold", "threshold": 1, "metric": "a b"}),
+        serde_json::json!({"type": "event_count", "threshold": 1, "op": "sideways"}),
+        serde_json::json!({"type": "metric_threshold", "threshold": 1, "metric": "m", "agg": "p99"}),
+    ] {
+        let (status, json) = post(alerts.clone(), bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} -> {json}");
+    }
+
+    // Create all three, then the evaluator fires each once.
+    let mut ids = Vec::new();
+    for body in [metric, events, sql] {
+        let (status, json) = post(alerts.clone(), body).await;
+        assert_eq!(status, StatusCode::CREATED, "{json}");
+        ids.push(Ulid::from_string(json["id"].as_str().unwrap()).unwrap());
+    }
+    let backend: Arc<dyn stomatopod_core::traits::StorageBackend> = ctx.backend.clone();
+    let meta: Arc<dyn stomatopod_core::traits::MetaStore> = ctx.backend.clone();
+    let client = reqwest::Client::new();
+    let webhook = stomatopod_web::alerts::sinks::WebhookSink::new(client.clone());
+    let slack = stomatopod_web::alerts::sinks::SlackSink::new(client.clone());
+    let telegram = stomatopod_web::alerts::sinks::TelegramSink::new(client);
+    for id in &ids {
+        let alert = ctx
+            .backend
+            .meta
+            .get_analytics_alert(*id)
+            .await
+            .unwrap()
+            .unwrap();
+        let fired = stomatopod_web::alerts::process_alert(
+            &alert,
+            &backend,
+            &meta,
+            &webhook,
+            &slack,
+            &telegram,
+            Utc::now(),
+        )
+        .await;
+        assert!(fired, "{:?} should fire", alert.kind);
+        let fire = ctx
+            .backend
+            .meta
+            .last_analytics_alert_fire(*id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(fire.payload["summary"].as_str().is_some());
+    }
+
+    // The list carries the summary and when each alert last fired.
+    let (_, list) = get_json(ctx.state.clone(), &alerts, &token).await;
+    let rows = list["alerts"].as_array().unwrap();
+    let metric_row = rows
+        .iter()
+        .find(|a| a["kind"] == "metric_threshold")
+        .unwrap();
+    assert!(metric_row["last_fired_at"].is_string(), "{metric_row}");
+    assert_eq!(metric_row["config"]["metric"], "cpu.usage");
+    let traffic = rows.iter().find(|a| a["kind"] == "traffic_spike").unwrap();
+    assert!(traffic["last_fired_at"].is_null());
+    assert_eq!(
+        traffic["summary"],
+        "pageviews up 100% on the previous 60 min"
+    );
+}
+
+// ---- OTLP over gRPC (HTTP/2 without TLS) ----
+
+#[tokio::test]
+async fn otlp_grpc_export_over_h2c() {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use prost::Message;
+    use std::io::Write;
+    use stomatopod_ingest::otlp::*;
+
+    let ctx = setup_for_data().await;
+    let (site, key, _token) = source_with_ingest_key(&ctx).await;
+
+    // A real server, like `stomatopod serve`, so HTTP/2 is negotiated.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = build_router(ctx.state.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let nanos = (Utc::now() - chrono::Duration::minutes(1))
+        .timestamp_nanos_opt()
+        .unwrap() as u64;
+    let req = ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![Metric {
+                    name: "queue.depth".into(),
+                    gauge: Some(Gauge {
+                        data_points: vec![NumberDataPoint {
+                            time_unix_nano: nanos,
+                            as_double: Some(12.5),
+                            ..Default::default()
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+        }],
+    };
+    // gzip-compressed message, as the Collector sends by default.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&req.encode_to_vec()).unwrap();
+    let z = gz.finish().unwrap();
+    let mut framed = vec![1u8];
+    framed.extend_from_slice(&(z.len() as u32).to_be_bytes());
+    framed.extend_from_slice(&z);
+
+    let call = |bearer: String, body: Vec<u8>| async move {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        let req = hyper::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "http://{addr}/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
+            ))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header("grpc-encoding", "gzip")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(http_body_util::Full::new(bytes::Bytes::from(body)))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.version(), hyper::Version::HTTP_2);
+        let headers = resp.headers().clone();
+        let collected = resp.into_body().collect().await.unwrap();
+        let trailers = collected.trailers().cloned();
+        (headers, trailers, collected.to_bytes())
+    };
+
+    // Wrong key: trailers-only UNAUTHENTICATED.
+    let (headers, _, _) = call("nope".into(), framed.clone()).await;
+    assert_eq!(headers["grpc-status"], "16");
+
+    let (headers, trailers, body) = call(key.clone(), framed).await;
+    assert_eq!(headers["content-type"], "application/grpc");
+    assert_eq!(trailers.expect("trailers")["grpc-status"], "0");
+    assert_eq!(body[0], 0, "uncompressed reply frame");
+    let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+    assert_eq!(body.len(), 5 + len);
+
+    // The point lands like an OTLP/HTTP one.
+    let mut found = false;
+    for _ in 0..50 {
+        let r = ctx
+            .backend
+            .run_sql(
+                site.id,
+                "SELECT value FROM metrics WHERE name = 'queue.depth'",
+                10,
+            )
+            .await
+            .unwrap();
+        if let Some(row) = r.rows.first() {
+            assert_eq!(row["value"], 12.5);
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(found, "gRPC export should be stored");
 }

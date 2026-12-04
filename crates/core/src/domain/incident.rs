@@ -23,6 +23,10 @@ pub enum IncidentTrigger {
         alert_type: String,
         value: f64,
         threshold: f64,
+        /// The condition in words, e.g. `avg of cpu.usage over 5 min above
+        /// 90`. Absent on payloads from older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
 }
 

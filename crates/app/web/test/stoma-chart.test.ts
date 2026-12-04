@@ -1,6 +1,6 @@
 import { checkServer, mount } from "@ui-sdk/core/testing"
 import { afterEach, beforeAll, describe, expect, test } from "vitest"
-import { chart } from "../src/stoma-chart"
+import { chart, localize } from "../src/stoma-chart"
 
 const marks = `
   <svg>
@@ -82,6 +82,26 @@ describe("primitive", () => {
 
   test("renders on the server", () => {
     checkServer(chart, { count: 3 }, markup)
+  })
+})
+
+describe("local time", () => {
+  test("axis labels and readout times use the viewer's zone", () => {
+    const root = document.createElement("div")
+    // 2026-12-04T23:30:00Z
+    root.innerHTML = `
+      <svg>
+        <text data-ts="1796427000" data-fmt="time">23:30</text>
+        <text data-ts="1796427000" data-fmt="day">Dec 4</text>
+        <circle data-x="0" data-ts="1796427000" data-time="2026-12-04 23:30 UTC" data-value="1"></circle>
+      </svg>`
+    localize(root, "en-US", "Asia/Tokyo")
+    const texts = [...root.querySelectorAll("text")].map((t) => t.textContent)
+    expect(texts).toEqual(["08:30", "Dec 5"])
+    const time = root.querySelector<SVGElement>("circle")!.dataset.time!
+    expect(time).toContain("Dec 5, 2026")
+    expect(time).toContain("08:30")
+    expect(time).toMatch(/GMT\+9|JST/)
   })
 })
 

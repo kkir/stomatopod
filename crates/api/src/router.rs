@@ -84,6 +84,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/logout", post(auth::logout));
 
+    // OTLP over gRPC (HTTP/2). Outside the compression layer: gRPC
+    // compresses per message and must not get a gzipped HTTP body.
+    let grpc_routes = Router::new()
+        .route(
+            crate::routes::otlp_grpc::EXPORT_PATH,
+            post(crate::routes::otlp_grpc::export),
+        )
+        .layer(DefaultBodyLimit::max(OTLP_BODY_LIMIT + 5));
+
     let compressed = Router::new()
         .merge(ingest_routes)
         .merge(key_ingest_routes)
@@ -94,6 +103,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .merge(compressed)
+        .merge(grpc_routes)
         .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -205,6 +215,10 @@ pub fn api_routes() -> Router<Arc<AppState>> {
         .route(
             "/api/v1/sites/{site}/analytics-alerts",
             get(analytics::list_analytics_alerts).post(analytics::create_analytics_alert),
+        )
+        .route(
+            "/api/v1/sites/{site}/analytics-alerts/preview",
+            post(analytics::preview_analytics_alert),
         )
         .route(
             "/api/v1/sites/{site}/analytics-alerts/{id}",
