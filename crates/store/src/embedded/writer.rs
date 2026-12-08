@@ -141,13 +141,48 @@ impl ParquetWriter {
             by_partition.entry(key).or_default().push(event);
         }
 
+        // Events whose file could not be written go back into the buffer, so
+        // they are retried on the next flush and their WAL segments are kept.
+        let mut failed: Vec<Event> = Vec::new();
         for ((site_id, date), partition_events) in by_partition {
-            if let Err(e) = self
-                .write_partition(&site_id, &date, partition_events, reader)
-                .await
-            {
-                error!("Parquet write error for {site_id}/{date}: {e}");
+            let schema = event_schema();
+            let batch = match events_to_record_batch(&partition_events, schema.clone()) {
+                Ok(b) => b,
+                Err(e) => {
+                    // Deterministic: retrying the same rows cannot help.
+                    error!(
+                        "dropping {} events for {site_id}/{date}: cannot build batch: {e}",
+                        partition_events.len()
+                    );
+                    continue;
+                }
+            };
+            match self.write_partition(&site_id, &date, schema, batch).await {
+                Ok(part_id) => {
+                    info!(
+                        "Flushed {} events → {}/{}/{}.parquet",
+                        partition_events.len(),
+                        site_id,
+                        date,
+                        part_id
+                    );
+                    // Tell the DataFusion reader about the new site partition.
+                    if let Err(e) = reader.ensure_site_registered(&site_id).await {
+                        error!("could not register events table for {site_id}: {e}");
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        "Parquet write error for {site_id}/{date}: {e}; keeping {} events to retry",
+                        partition_events.len()
+                    );
+                    failed.extend(partition_events);
+                }
             }
+        }
+        if !failed.is_empty() {
+            buffer.push_batch(failed);
+            return;
         }
 
         // WAL segments hold durable copies of buffered events. Once the
@@ -159,13 +194,15 @@ impl ParquetWriter {
         }
     }
 
+    /// Write one partition file. On error nothing is visible to readers
+    /// (the temporary file never gets its `.parquet` name).
     async fn write_partition(
         &self,
         site_id: &str,
         date: &str,
-        events: Vec<Event>,
-        reader: &EmbeddedReader,
-    ) -> anyhow::Result<()> {
+        schema: arrow::datatypes::SchemaRef,
+        batch: RecordBatch,
+    ) -> anyhow::Result<String> {
         // Hive-style date partition. DataFusion's `ListingTable` defaults to
         // `listing_table_ignore_subdirectory=true`, which only descends into
         // path segments containing `=`. A bare `<date>/foo.parquet` is
@@ -177,41 +214,33 @@ impl ParquetWriter {
         let tmp_path = dir.join(format!("{part_id}.tmp"));
         let final_path = dir.join(format!("{part_id}.parquet"));
 
-        let schema = event_schema();
         let props = WriterProperties::builder()
             .set_writer_version(WriterVersion::PARQUET_2_0)
             .set_compression(Compression::SNAPPY)
             .set_max_row_group_size(50_000)
             .build();
 
-        let batch = events_to_record_batch(&events, schema.clone())?;
-
         tokio::task::spawn_blocking({
             let tmp = tmp_path.clone();
             let final_ = final_path.clone();
             move || -> anyhow::Result<()> {
-                let file = std::fs::File::create(&tmp)?;
-                let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
-                writer.write(&batch)?;
-                writer.close()?;
-                // Atomic rename — DataFusion never sees partial files
-                std::fs::rename(&tmp, &final_)?;
-                Ok(())
+                let result = (|| -> anyhow::Result<()> {
+                    let file = std::fs::File::create(&tmp)?;
+                    let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
+                    writer.write(&batch)?;
+                    writer.close()?;
+                    // Atomic rename — DataFusion never sees partial files
+                    std::fs::rename(&tmp, &final_)?;
+                    Ok(())
+                })();
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                result
             }
         })
         .await??;
-
-        // Tell DataFusion reader about the new site partition
-        reader.ensure_site_registered(site_id).await?;
-
-        info!(
-            "Flushed {} events → {}/{}/{}.parquet",
-            events.len(),
-            site_id,
-            date,
-            part_id
-        );
-        Ok(())
+        Ok(part_id)
     }
 }
 

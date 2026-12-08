@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde::Deserialize;
 use ulid::Ulid;
 
@@ -11,9 +11,10 @@ use stomatopod_core::domain::metric::MetricPoint;
 /// Maximum points accepted in one `POST /api/v1/metrics` request.
 pub const MAX_POINTS_PER_REQUEST: usize = 10_000;
 
-/// A timestamp as clients send it: a number (seconds, milliseconds or
-/// microseconds since the epoch, told apart by magnitude) or a string
-/// (RFC 3339, `YYYY-MM-DD HH:MM:SS[.f]` in UTC, or a numeric string).
+/// A timestamp as clients send it: a number (seconds, milliseconds,
+/// microseconds or nanoseconds since the epoch, told apart by magnitude) or a
+/// string (RFC 3339, `YYYY-MM-DD HH:MM:SS[.f]` or `YYYY-MM-DD` in UTC, or a
+/// numeric string).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum TimestampInput {
@@ -25,7 +26,7 @@ pub enum TimestampInput {
 impl TimestampInput {
     pub fn parse(&self) -> Option<DateTime<Utc>> {
         match self {
-            TimestampInput::Int(n) => from_epoch(*n as f64),
+            TimestampInput::Int(n) => from_epoch_int(*n),
             TimestampInput::Float(f) => from_epoch(*f),
             TimestampInput::Text(s) => parse_timestamp_str(s),
         }
@@ -33,7 +34,8 @@ impl TimestampInput {
 }
 
 /// Epoch number → time. Below 1e11 is seconds (until year 5138), below 1e14
-/// milliseconds, otherwise microseconds.
+/// milliseconds, below 1e17 microseconds, otherwise nanoseconds (what OTLP,
+/// InfluxDB line protocol and many loggers write).
 pub fn from_epoch(n: f64) -> Option<DateTime<Utc>> {
     if !n.is_finite() || n < 0.0 {
         return None;
@@ -42,16 +44,38 @@ pub fn from_epoch(n: f64) -> Option<DateTime<Utc>> {
         n * 1e6
     } else if n < 1e14 {
         n * 1e3
-    } else {
+    } else if n < 1e17 {
         n
+    } else {
+        n / 1e3
     };
     DateTime::from_timestamp_micros(micros.round() as i64)
+}
+
+/// [`from_epoch`] for integers, without going through `f64` (which cannot
+/// hold a nanosecond timestamp exactly).
+pub fn from_epoch_int(n: i64) -> Option<DateTime<Utc>> {
+    if n < 0 {
+        return None;
+    }
+    if n < 100_000_000_000 {
+        DateTime::from_timestamp(n, 0)
+    } else if n < 100_000_000_000_000 {
+        DateTime::from_timestamp_millis(n)
+    } else if n < 100_000_000_000_000_000 {
+        DateTime::from_timestamp_micros(n)
+    } else {
+        Some(DateTime::from_timestamp_nanos(n))
+    }
 }
 
 pub fn parse_timestamp_str(s: &str) -> Option<DateTime<Utc>> {
     let s = s.trim();
     if s.is_empty() {
         return None;
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return from_epoch_int(n);
     }
     if let Ok(n) = s.parse::<f64>() {
         return from_epoch(n);
@@ -63,10 +87,15 @@ pub fn parse_timestamp_str(s: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
     ] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(s, fmt) {
             return Some(naive.and_utc());
         }
+    }
+    // A bare day (CSV imports accept a `date` column): midnight UTC.
+    if let Ok(day) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return day.and_hms_opt(0, 0, 0).map(|t| t.and_utc());
     }
     None
 }
@@ -183,6 +212,21 @@ mod tests {
         assert_eq!(from_epoch((s * 1_000) as f64), Some(t));
         assert_eq!(from_epoch((s * 1_000_000) as f64), Some(t));
         assert_eq!(from_epoch(-1.0), None);
+        // Nanoseconds used to be read as microseconds (year ~55,000).
+        let ns = t.timestamp_nanos_opt().unwrap();
+        assert_eq!(from_epoch(ns as f64), Some(t));
+        let precise = t + chrono::Duration::nanoseconds(123_456_789);
+        let ns = precise.timestamp_nanos_opt().unwrap();
+        assert_eq!(from_epoch_int(ns), Some(precise));
+        assert_eq!(parse_timestamp_str(&ns.to_string()), Some(precise));
+        assert_eq!(
+            TimestampInput::Int(s * 1_000_000).parse(),
+            Some(t),
+            "microseconds"
+        );
+        assert_eq!(TimestampInput::Int(s * 1_000).parse(), Some(t));
+        assert_eq!(TimestampInput::Int(s).parse(), Some(t));
+        assert_eq!(TimestampInput::Int(-5).parse(), None);
     }
 
     #[test]
@@ -193,6 +237,11 @@ mod tests {
         assert_eq!(parse_timestamp_str("2026-12-01 08:30:00"), Some(t));
         assert_eq!(parse_timestamp_str("2026-12-01 08:30"), Some(t));
         assert_eq!(parse_timestamp_str(&t.timestamp().to_string()), Some(t));
+        assert_eq!(parse_timestamp_str("2026-12-01T08:30"), Some(t));
+        assert_eq!(
+            parse_timestamp_str("2026-12-01"),
+            Some(Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap())
+        );
         assert_eq!(parse_timestamp_str("yesterday"), None);
     }
 

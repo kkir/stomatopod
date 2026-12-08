@@ -387,3 +387,42 @@ async fn sql_sees_rollup_tables() {
     assert_eq!(r.rows[0]["n"], serde_json::json!(5));
     assert_eq!(r.rows[0]["mx"], serde_json::json!(50.0));
 }
+
+/// A flush that cannot write its Parquet file (disk full, I/O error) used to
+/// drop the drained points and then reclaim their WAL segments, losing them
+/// for good. They must stay buffered and land once writes work again.
+#[tokio::test]
+async fn failed_flush_keeps_points_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = EmbeddedBackend::open(&cfg(&dir)).await.unwrap();
+    let source = Ulid::new();
+    // A plain file where the source's directory belongs makes every write fail.
+    let blocker = dir.path().join("metrics").join(source.to_string());
+    std::fs::write(&blocker, b"").unwrap();
+
+    backend
+        .ingest_metrics(vec![point(source, "cpu.usage", 0, 10.0, &[("host", "a")])])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    std::fs::remove_file(&blocker).unwrap();
+    let mut total = 0;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let r = backend
+            .query_metric_series(&query(source, MetricAgg::Count))
+            .await
+            .unwrap();
+        total = r
+            .series
+            .iter()
+            .flat_map(|s| &s.points)
+            .map(|p| p.value as u64)
+            .sum();
+        if total > 0 {
+            break;
+        }
+    }
+    assert_eq!(total, 1, "the point written after the failure is readable");
+}

@@ -152,7 +152,7 @@ pub struct MetricPointBody {
     /// Series name: letters, digits and `. _ - / :`.
     pub name: String,
     pub value: f64,
-    /// Seconds, milliseconds or microseconds since the epoch, or an RFC 3339
+    /// Seconds, milliseconds, microseconds or nanoseconds since the epoch, or an RFC 3339
     /// string. Defaults to receive time.
     #[schema(value_type = Option<String>)]
     pub timestamp: Option<serde_json::Value>,

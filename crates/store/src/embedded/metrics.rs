@@ -197,6 +197,9 @@ impl MetricsWriter {
             let day = p.timestamp.format("%Y-%m-%d").to_string();
             by_partition.entry((p.source_id, day)).or_default().push(p);
         }
+        // Points whose raw file could not be written go back into the buffer,
+        // so they are retried on the next flush and their WAL is kept.
+        let mut failed: Vec<MetricPoint> = Vec::new();
         for ((source_id, day), mut part) in by_partition {
             // Sort by series then time: better compression and pruning.
             part.sort_by(|a, b| {
@@ -208,8 +211,16 @@ impl MetricsWriter {
             });
             let source = source_id.to_string();
             if let Err(e) = self.write_partition(&source, &day, &part, reader).await {
-                error!("metrics Parquet write error for {source}/{day}: {e}");
+                error!(
+                    "metrics Parquet write error for {source}/{day}: {e}; keeping {} points to retry",
+                    part.len()
+                );
+                failed.extend(part);
             }
+        }
+        if !failed.is_empty() {
+            buffer.push_batch(failed);
+            return;
         }
         if buffer.is_empty() {
             if let Err(e) = wal.reclaim_sealed() {
@@ -235,7 +246,17 @@ impl MetricsWriter {
         let part_id = Ulid::new().to_string();
         let tmp_path = dir.join(format!("{part_id}.tmp"));
         let final_path = dir.join(format!("{part_id}.parquet"));
-        let batch = points_to_record_batch(points)?;
+        let batch = match points_to_record_batch(points) {
+            Ok(b) => b,
+            Err(e) => {
+                // Deterministic: retrying the same points cannot help.
+                error!(
+                    "dropping {} metric points for {source_id}/{day}: cannot build batch: {e}",
+                    points.len()
+                );
+                return Ok(());
+            }
+        };
         let _guard = self.lock.lock().await;
         let props = WriterProperties::builder()
             .set_writer_version(WriterVersion::PARQUET_2_0)
@@ -243,20 +264,32 @@ impl MetricsWriter {
             .set_max_row_group_size(100_000)
             .build();
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let file = std::fs::File::create(&tmp_path)?;
-            let mut writer = ArrowWriter::try_new(file, metric_schema(), Some(props))?;
-            writer.write(&batch)?;
-            writer.close()?;
-            std::fs::rename(&tmp_path, &final_path)?;
-            Ok(())
+            let result = (|| -> Result<()> {
+                let file = std::fs::File::create(&tmp_path)?;
+                let mut writer = ArrowWriter::try_new(file, metric_schema(), Some(props))?;
+                writer.write(&batch)?;
+                writer.close()?;
+                std::fs::rename(&tmp_path, &final_path)?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+            result
         })
         .await??;
+        // The raw points are stored from here on: later failures are logged,
+        // not returned, so the caller does not write them a second time.
         // Partials after raw: a crash in between leaves rollups short, and the
         // day's compaction rebuilds them from raw.
         if self.rollups {
-            rollups::write_partials(&self.base, source_id, day, points).await?;
+            if let Err(e) = rollups::write_partials(&self.base, source_id, day, points).await {
+                error!("metric rollup partials for {source_id}/{day} not written: {e}");
+            }
         }
-        reader.ensure_registered(source_id).await?;
+        if let Err(e) = reader.ensure_registered(source_id).await {
+            error!("could not register metric tables for {source_id}: {e}");
+        }
         info!(
             "Flushed {} metric points → metrics/{source_id}/{day}/{part_id}.parquet",
             points.len()
@@ -503,8 +536,14 @@ impl MetricsReader {
         let name = tier.table(source_id);
         // Two callers can race to register the same table (the writer after a
         // flush and a query); registering over an existing name is an error.
-        let _ = self.ctx.deregister_table(name.as_str());
-        self.ctx.register_table(name.as_str(), Arc::new(table))?;
+        // Keep the table already there (it reads the same files) instead of
+        // swapping it out, which would leave a gap where a concurrent query
+        // finds no table at all.
+        if let Err(e) = self.ctx.register_table(name.as_str(), Arc::new(table)) {
+            if !self.ctx.table_exist(name.as_str()).unwrap_or(false) {
+                return Err(e.into());
+            }
+        }
         self.registered
             .write()
             .insert((tier, source_id.to_string()));
