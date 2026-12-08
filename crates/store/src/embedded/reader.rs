@@ -209,7 +209,15 @@ impl EmbeddedReader {
         let config = config.infer_schema(&self.ctx.state()).await?;
         let table = ListingTable::try_new(config)?;
 
-        self.ctx.register_table(&table_name, Arc::new(table))?;
+        // The writer (after a flush) and a query can both find the site
+        // unregistered and race to register it. Registering over an existing
+        // name is an error; the table already there reads the same files, so
+        // losing the race is fine.
+        if let Err(e) = self.ctx.register_table(&table_name, Arc::new(table)) {
+            if !self.ctx.table_exist(table_name.as_str()).unwrap_or(false) {
+                return Err(e.into());
+            }
+        }
         self.registered.write().insert(site_id.to_string());
         info!("Registered DataFusion table: {table_name}");
         Ok(())

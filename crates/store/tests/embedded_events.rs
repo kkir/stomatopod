@@ -106,18 +106,30 @@ async fn pageview_round_trip_through_parquet() {
     );
 
     let now = Utc::now();
-    let result = backend
-        .query_pageviews(&PageviewsQuery {
-            site_id,
-            range: TimeRange {
-                start: now - chrono::Duration::minutes(5),
-                end: now + chrono::Duration::minutes(5),
-            },
-            granularity: Granularity::Day,
-            filters: vec![],
-        })
-        .await
-        .unwrap();
+    // `parquet_flush_rows: 1` drains one event per one-second tick, so the
+    // third event can land just after the sleep: poll rather than race it.
+    let mut result = None;
+    for _ in 0..30 {
+        let r = backend
+            .query_pageviews(&PageviewsQuery {
+                site_id,
+                range: TimeRange {
+                    start: now - chrono::Duration::minutes(5),
+                    end: now + chrono::Duration::minutes(5),
+                },
+                granularity: Granularity::Day,
+                filters: vec![],
+            })
+            .await
+            .unwrap();
+        let done = r.total_pageviews >= 3;
+        result = Some(r);
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let result = result.unwrap();
     assert_eq!(
         result.total_pageviews, 3,
         "parquet files must be reachable through ListingTable"
@@ -1104,4 +1116,97 @@ async fn wal_append_and_replay_round_trip() {
     assert_eq!(drained.len(), 2);
     assert_eq!(drained[0].url, "/a");
     assert_eq!(drained[1].url, "/b");
+}
+
+/// The writer registers a site's table after its first flush, and a query
+/// does the same when it finds the site unregistered. When both run at once
+/// the loser used to fail with "table already exists", which surfaced as a
+/// 500 on the first dashboard request after the first events landed.
+#[tokio::test]
+async fn concurrent_first_registrations_all_succeed() {
+    use stomatopod_store::embedded::reader::EmbeddedReader;
+
+    // Produce one real events Parquet file.
+    let src = tempfile::tempdir().unwrap();
+    let backend = EmbeddedBackend::open(&cfg_bulk(&src)).await.unwrap();
+    let site_id = Ulid::new();
+    backend
+        .ingest_events(vec![make_event(site_id, "/")])
+        .await
+        .unwrap();
+    let site = site_id.to_string();
+    let src_site = src.path().join("parquet").join(&site);
+    let mut file = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        file = walk_parquet(&src_site);
+        if file.is_some() {
+            break;
+        }
+    }
+    let file = file.expect("events flushed to Parquet");
+
+    // A reader that started before the site had any files.
+    let dst = tempfile::tempdir().unwrap();
+    let reader = EmbeddedReader::new(dst.path().to_path_buf()).await.unwrap();
+    let part = dst.path().join(&site).join("date=2026-12-01");
+    std::fs::create_dir_all(&part).unwrap();
+    std::fs::copy(&file, part.join("a.parquet")).unwrap();
+
+    let calls = (0..16).map(|_| reader.ensure_site_registered(&site));
+    for r in futures::future::join_all(calls).await {
+        r.expect("every concurrent registration succeeds");
+    }
+}
+
+fn walk_parquet(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = walk_parquet(&p) {
+                return Some(f);
+            }
+        } else if p.extension().is_some_and(|x| x == "parquet") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// A flush that cannot write its Parquet file used to drop the drained events
+/// and reclaim their WAL segments. They must be retried once writes work.
+#[tokio::test]
+async fn failed_flush_keeps_events_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = EmbeddedBackend::open(&cfg_bulk(&dir)).await.unwrap();
+    let site_id = Ulid::new();
+    // A plain file where the site's directory belongs makes every write fail.
+    let blocker = dir.path().join("parquet").join(site_id.to_string());
+    std::fs::write(&blocker, b"").unwrap();
+
+    backend
+        .ingest_events(vec![make_event(site_id, "/a")])
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    std::fs::remove_file(&blocker).unwrap();
+    let mut total = 0;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        total = backend
+            .query_pageviews(&PageviewsQuery {
+                site_id,
+                range: around_now(),
+                granularity: Granularity::Day,
+                filters: vec![],
+            })
+            .await
+            .unwrap()
+            .total_pageviews;
+        if total > 0 {
+            break;
+        }
+    }
+    assert_eq!(total, 1, "the event written after the failure is readable");
 }

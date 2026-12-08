@@ -254,6 +254,17 @@ mod tests {
     }
 
     #[test]
+    fn date_column_with_bare_days() {
+        // `date` is an accepted timestamp header, so its usual values must
+        // parse too (they used to fail as unreadable timestamps).
+        let csv = b"date,rainfall_mm\n2026-12-01,4.2\n2026-12-02,0\n";
+        let pts = parse_metrics_csv(Ulid::new(), csv, &BTreeMap::new()).unwrap();
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[0].timestamp, t(0, 0));
+        assert_eq!(pts[1].timestamp, t(0, 0) + chrono::Duration::days(1));
+    }
+
+    #[test]
     fn long_csv_turns_extra_columns_into_tags() {
         let csv = b"timestamp,name,value,host\n1796112000,cpu,0.5,a\n1796112060000,cpu,0.7,b\n";
         let pts = parse_metrics_csv(Ulid::new(), csv, &BTreeMap::new()).unwrap();
