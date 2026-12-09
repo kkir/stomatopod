@@ -1,9 +1,14 @@
-/* Shared Stomatopod brand tokens and utilities.
-   Imported by crates/web and crates/www Tailwind entrypoints. */
+/* Stomatopod marketing site stylesheet: Tailwind v4 plus the brand tokens.
+   Compiled by build.rs through Topcoat's Tailwind integration and bundled as
+   a Topcoat asset. */
+
+@import "tailwindcss";
+
+/* Scan the crate's Rust sources for the Tailwind classes they use. This file
+   sits at the crate root, so `./src` is the crate's source. */
+@source "./src/**/*.rs";
 
 @theme {
-    /* Transcribed from the former dashboard stylesheet :root (lines 17-83). */
-
     /* Abyss */
     --color-bg: #04080b;
     --color-bg-2: #071119;
@@ -108,42 +113,6 @@
     transform: translateY(0);
 }
 
-/* Hide scrollbars on horizontal tab strips while keeping scroll. */
-@utility scrollbar-none {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-    &::-webkit-scrollbar {
-        display: none;
-    }
-}
-
-/* Kept as plain CSS (not expressible as utilities). A gentle two-tone pulse
-   for the loading Skeleton. The former moving shimmer reset its
-   background-position hard from 100% back to -100% each cycle, which read as a
-   distracting flicker; a symmetric pulse (identical 0%/100% frames) has no
-   seam. `skeleton-fade-in` delays the reveal so quick loads never flash a
-   placeholder at all. */
-@keyframes skeleton-pulse {
-    0%,
-    100% {
-        background-color: var(--color-surface-2);
-    }
-
-    50% {
-        background-color: var(--color-surface-3);
-    }
-}
-
-@keyframes skeleton-fade-in {
-    from {
-        opacity: 0;
-    }
-
-    to {
-        opacity: 1;
-    }
-}
-
 /* Iridescent gradient + button gradient, from --iri / --grad-btn. */
 @utility bg-iri {
     background: linear-gradient(
@@ -164,17 +133,6 @@
     );
 }
 
-/* Percentage-bar gradient inside table cells (BreakdownTable / EntryExitTable). */
-@utility bg-grad-bar {
-    background: linear-gradient(
-        90deg,
-        var(--color-teal-deep) 0%,
-        var(--color-teal) 55%,
-        var(--color-cyan) 100%
-    );
-    box-shadow: 0 0 10px rgba(45, 212, 191, 0.4);
-}
-
 /* Clip-text gradient used by StatTile's headline value. */
 @utility text-grad-value {
     background: linear-gradient(180deg, #ffffff 0%, #99f6e4 115%);
@@ -183,15 +141,51 @@
     color: transparent;
 }
 
-/* Placeholder bar (Skeleton). Base opacity is 1, so under
-   `prefers-reduced-motion` (where `motion-reduce:animate-none` strips the
-   animations) the bar is still visible. When animating, `both` fill + the
-   0.3s delay holds the bar invisible for a beat before fading in, so loads
-   that resolve quickly never flash a skeleton. */
-@utility skeleton-bar {
-    border-radius: var(--radius-sm);
-    background-color: var(--color-surface-2);
-    animation:
-        skeleton-fade-in 0.3s ease-out 0.3s both,
-        skeleton-pulse 1.8s ease-in-out 0.3s infinite;
+/* Hero mascot: an idle float on the image, and a scroll-linked swim on its
+   wrapper so the two transforms do not fight. The swim uses a scroll-driven
+   animation, so it needs no JavaScript; browsers without scroll timelines
+   keep the static pose. */
+@keyframes mascot-bob {
+    0%,
+    100% {
+        transform: translate3d(0, 0, 0) rotate(-1.2deg);
+    }
+    50% {
+        transform: translate3d(0, -10px, 0) rotate(1.6deg);
+    }
+}
+
+@keyframes mascot-swim {
+    from {
+        transform: none;
+    }
+    to {
+        transform: translate3d(14px, -64px, 0) rotate(-9deg) scale(0.95);
+    }
+}
+
+.mascot-bob {
+    animation: mascot-bob 3.6s ease-in-out infinite;
+    transform-origin: 50% 60%;
+}
+
+.mascot-parallax {
+    transform-origin: 50% 60%;
+}
+
+@supports (animation-timeline: scroll()) {
+    .mascot-parallax {
+        /* The shorthand resets the timeline, so set the timeline after it.
+           Full pose by ~480px of scroll, eased at both ends. */
+        animation: mascot-swim ease-in-out both;
+        animation-timeline: scroll(root block);
+        animation-range: 0 480px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mascot-bob,
+    .mascot-parallax {
+        animation: none;
+    }
 }

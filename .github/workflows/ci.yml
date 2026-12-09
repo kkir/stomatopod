@@ -29,16 +29,6 @@ jobs:
       - name: Cache cargo + build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # The marketing site's `asset!("/assets/tailwind.css")` requires the file
-      # to exist at compile time. It's a `dx`-generated artifact (untracked),
-      # and plain `cargo` doesn't run `dx`, so create an empty placeholder: the
-      # CSS content is irrelevant to clippy/test, only the file's presence is
-      # checked.
-      - name: Create Tailwind placeholder
-        run: |
-          mkdir -p crates/www/assets
-          touch crates/www/assets/tailwind.css
-
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -58,15 +48,36 @@ jobs:
       - name: Cache cargo + build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # See the check job: `asset!` needs the file present; content is irrelevant
-      # to tests, and plain `cargo` doesn't run `dx` to generate it.
-      - name: Create Tailwind placeholder
-        run: |
-          mkdir -p crates/www/assets
-          touch crates/www/assets/tailwind.css
-
       - name: cargo test --all
         run: cargo test --all --all-features
+
+  marketing-site:
+    name: Marketing site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo + build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      # The same build and checks as the Pages deploy, so a broken site
+      # fails here instead of on main.
+      - name: Build marketing site
+        run: cargo run -p stomatopod-www -- build --out target/www
+
+      - name: Check the Pages artifact
+        run: bash scripts/prepare-www-artifact.sh target/www
+
+      - name: Upload site preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketing-site
+          path: target/www
+          include-hidden-files: true
+          retention-days: 7
 
   console-elements:
     name: Console web components

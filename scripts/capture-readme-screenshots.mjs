@@ -1,13 +1,12 @@
 /**
  * Capture README storefront screenshots from a running instance.
  *
- * Prerequisites: fresh UI + server, e.g.
- *   mise run ui:build
+ * Prerequisites: a fresh server, e.g.
+ *   cargo build -p stomatopod-web --bin stomatopod
  *   rm -rf data/e2e && mkdir -p data/e2e
- *   DIOXUS_PUBLIC_PATH=$PWD/target/dx/stomatopod/debug/web/public \
- *     STOMATOPOD_ADMIN_EMAIL=admin@e2e.test \
+ *   STOMATOPOD_ADMIN_EMAIL=admin@e2e.test \
  *     STOMATOPOD_ADMIN_PASSWORD=playwright-test-pw \
- *     ./target/dx/stomatopod/debug/web/server --config tests/e2e/stomatopod.toml serve
+ *     ./target/debug/stomatopod --config tests/e2e/stomatopod.toml serve
  *
  * Then:
  *   BASE_URL=http://127.0.0.1:18080 node scripts/capture-readme-screenshots.mjs

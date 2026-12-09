@@ -7,8 +7,4 @@ stomatopod.toml
 *.log
 node_modules/
 assets/dist/
-# Marketing-site build output (`dx build` in crates/www). Covered by `/target`.
-/target/dx/
-# Compiled Tailwind output for the marketing site.
-/crates/www/assets/tailwind.css
 .DS_Store

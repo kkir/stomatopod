@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Finish a stomatopod-www SSG output for GitHub Pages.
-# Usage: scripts/prepare-www-artifact.sh [public-dir]
+# Finish the static marketing site (`stomatopod-www build`) for GitHub Pages
+# and check it before deploy.
+# Usage: scripts/prepare-www-artifact.sh [site-dir]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PUBLIC="${1:-$ROOT/target/dx/stomatopod-www/release/web/public}"
+PUBLIC="${1:-$ROOT/target/www}"
 
 if [ ! -d "$PUBLIC" ]; then
-  echo "error: SSG public dir missing: $PUBLIC" >&2
+  echo "error: site dir missing: $PUBLIC (run stomatopod-www build)" >&2
   exit 1
 fi
 
 cp "$ROOT/crates/www/public/robots.txt" "$PUBLIC/robots.txt"
 cp "$ROOT/crates/www/public/sitemap.xml" "$PUBLIC/sitemap.xml"
 
-# Stable share-card image (not a Dioxus-hashed asset).
+# Stable share-card image (not a content-hashed Topcoat asset).
 mkdir -p "$PUBLIC/assets"
 cp "$ROOT/crates/www/public/assets/og.png" "$PUBLIC/assets/og.png"
 
@@ -23,7 +24,7 @@ cp "$ROOT/crates/www/public/assets/og.png" "$PUBLIC/assets/og.png"
 if [ -f "$PUBLIC/404/index.html" ]; then
   cp "$PUBLIC/404/index.html" "$PUBLIC/404.html"
 elif [ ! -f "$PUBLIC/404.html" ]; then
-  echo "error: SSG did not emit 404/index.html or 404.html" >&2
+  echo "error: the build did not emit 404/index.html or 404.html" >&2
   exit 1
 fi
 
@@ -91,7 +92,7 @@ for f in "$home" "$features" "$compare" "$get_started"; do
   ! grep -q 'noindex' "$f"
 done
 
-# Unique titles (Dioxus Title lands in <title>).
+# Unique titles.
 home_title="$(grep -o '<title>[^<]*</title>' "$home" | head -1)"
 features_title="$(grep -o '<title>[^<]*</title>' "$features" | head -1)"
 compare_title="$(grep -o '<title>[^<]*</title>' "$compare" | head -1)"
@@ -161,6 +162,13 @@ test -f "$PUBLIC/robots.txt"
 test -f "$PUBLIC/sitemap.xml"
 test -f "$PUBLIC/404.html"
 test -f "$PUBLIC/assets/og.png"
+# The pages link the bundled stylesheet and mascot; both must ship.
+stylesheet="$(grep -o '/_topcoat/assets/tailwind-[0-9a-f]*\.css' "$home" | head -1)"
+test -n "$stylesheet"
+test -s "$PUBLIC$stylesheet"
+mascot="$(grep -o '/_topcoat/assets/mascot-[0-9a-f]*\.png' "$home" | head -1)"
+test -n "$mascot"
+test -f "$PUBLIC$mascot"
 # PNG signature so the Pages artifact ships a real image/*, not a placeholder.
 test "$(head -c 8 "$PUBLIC/assets/og.png" | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a"
 
