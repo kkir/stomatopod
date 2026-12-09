@@ -7,13 +7,15 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
 [![Website](https://img.shields.io/badge/website-stoma.top-0d9488)](https://stoma.top)
 
-**Privacy-friendly, cookieless web analytics you run yourself.**
+**A self-hosted event and metrics platform you run yourself.**
 
-One binary (plus a small wasm dashboard), embedded storage on a local volume,
-no external database. Docker Compose, a dashboard, a JSON API, and a CLI -
-built for a small VPS or the same machine as the product you measure.
+Send events and metrics from apps, backends, scripts and devices over HTTP,
+OpenTelemetry (OTLP/HTTP or gRPC) or CSV/NDJSON files, plus a cookieless web
+tracker for websites. Query everything with SQL, chart it, and alert on it.
+One binary, embedded storage on a local volume, no external database - built
+for a small VPS or the same machine as the systems you measure.
 
-**One org, many sites, you own the box.** AGPL-3.0 licensed.
+**One org, many sources, you own the box.** AGPL-3.0 licensed.
 
 [Website](https://stoma.top) · [Compare](https://stoma.top/compare) · [Deploy guide](./DEPLOY.md) · [Benchmarks](./BENCHMARKS.md)
 
@@ -37,8 +39,10 @@ export STOMATOPOD_ADMIN_EMAIL=you@example.com
 docker compose up -d
 ```
 
-Open **http://localhost:8080**, sign in with the admin password you set, create
-a site, and paste the tracker snippet into your pages:
+Open **http://localhost:8080**, sign in with the admin password you set, and
+create a source. Send it events and metrics with its ingest key (see
+[Sending events and metrics](#sending-events-and-metrics)), or, for a website,
+paste the tracker snippet into your pages:
 
 ```html
 <script defer src="https://your-host/tracker.js" data-site="YOUR_PUBLIC_KEY"></script>
@@ -57,29 +61,33 @@ docker compose pull && docker compose up -d   # redeploy without losing data
 
 ## Features
 
-- Cookieless browser tracker (`/tracker.js`) and server-side ingest
-- Dashboard: pageviews, funnels, alerts, digests, multi-site
+- Ingest from any source: JSON events and metric points over HTTP, OpenTelemetry metrics (OTLP/HTTP and gRPC), CSV/NDJSON import
+- Read-only SQL over each source's events and metrics, with 1-minute and 1-hour rollups and saved queries
+- Alerts on a metric, an event count or any SQL value, to Slack, Telegram or a signed webhook; scheduled digests
+- Console: sources, metric charts, SQL, events, plus traffic, funnels and campaigns for websites
+- Cookieless browser tracker (`/tracker.js`) for web analytics
 - REST API + OpenAPI (`/openapi.json`) and `stoma` CLI
 - Embedded storage: SQLite metadata, WAL, Parquet partitions (**no Postgres/Redis**)
 - Light footprint (sample: **~40 MiB RSS idle**; see [`BENCHMARKS.md`](./BENCHMARKS.md))
 
 ## Compared to common options
 
-Short orientation for self-hosters evaluating privacy analytics tools. Numbers
-and feature sets move - verify current docs for peers.
+Short orientation for self-hosters who would otherwise run a metrics stack
+next to a web analytics tool. Numbers and feature sets move, and each peer has
+add-ons this table leaves out - verify current docs for peers.
 
-| | **Stomatopod** | Plausible CE | Umami | GoatCounter |
-|---|---|---|---|---|
-| Cookieless tracking | Yes | Yes | Yes | Yes |
-| External DB required | **No** (embedded) | Yes (Postgres/ClickHouse) | Yes (SQL) | SQLite/Postgres |
-| Process model | **Single binary** | App + DB | App + DB | Single binary |
-| Footprint class | ~40 MiB idle (sample) | Heavier stack | App + DB | Very light |
-| Multi-site | Yes (one owner) | Yes | Yes | Yes |
-| License | AGPL-3.0 | AGPL | MIT | EUPL / fair use |
-| API + CLI | REST, OpenAPI, `stoma` | API | API | API |
+| | **Stomatopod** | Prometheus + Grafana | Plausible CE / Umami |
+|---|---|---|---|
+| Events with properties | Yes | No (metrics only) | Web events |
+| Metrics / time series | Yes, with rollups | Yes | No |
+| How data arrives | Push: HTTP, OTLP, CSV/NDJSON, web tracker | Mostly pull (scrape) | Web tracker, event API |
+| Query language | SQL | PromQL | Dashboard filters, API |
+| Alerts | Built in (metric, event count, SQL) | Alertmanager or Grafana alerting | Not the focus |
+| Process model | **Single binary, embedded storage** | Several services | App + database |
+| License | AGPL-3.0 | Apache-2.0 / AGPL-3.0 | AGPL (Plausible CE) / MIT (Umami) |
 
-Stomatopod sits in the **Plausible/Umami-class** category with an **appliance**
-ops shape: one process, mount a volume, co-host on a small box.
+Stomatopod keeps events and metrics in **one appliance**: one process, mount a
+volume, co-host on a small box.
 
 Longer operator notes (same table, first-boot env, when it fits):
 [stoma.top/compare](https://stoma.top/compare).
@@ -109,7 +117,7 @@ After the appliance is up, humans and automation can use the same JSON API.
 
 - OpenAPI: `GET /openapi.json` on your instance
 - Human docs in the dashboard (and `/llms.txt` for agents)
-- CLI: `stoma` (workspace package `stomatopod-cli`) for pageviews, funnels, and digests
+- CLI: `stoma` (workspace package `stomatopod-cli`) for file import, metric series, SQL and saved queries, alerts, and web traffic
 
 ```bash
 # example once you have a read API key from the dashboard

@@ -104,7 +104,7 @@ test "$features_title" != "$compare_title"
 test "$features_title" != "$get_started_title"
 test "$compare_title" != "$get_started_title"
 echo "$compare_title" | grep -qi "open source"
-echo "$compare_title" | grep -q "Plausible/Umami"
+echo "$compare_title" | grep -q "Prometheus + Grafana"
 
 # Apex canonicals, slash-canonical paths.
 grep -q 'https://stoma.top/' "$home"
@@ -131,7 +131,14 @@ grep -q "https://stoma.top/get-started/" "$PUBLIC/sitemap.xml"
 
 # 404 document is the not-found page, not the homepage hero.
 grep -q "Page not found" "$PUBLIC/404.html"
-! grep -q "Privacy-friendly web analytics you run yourself" "$PUBLIC/404.html"
+! grep -q "Your events and metrics, on your own box" "$PUBLIC/404.html"
+
+# The homepage carries the current product copy, not the old web-analytics pitch.
+grep -q "Your events and metrics, on your own box" "$home"
+if grep -qi "privacy-friendly web analytics" "$home"; then
+  echo "homepage still carries the old web-analytics hero" >&2
+  exit 1
+fi
 
 # Error document is not indexable and does not claim /404/ as a canonical URL.
 grep -q 'noindex' "$PUBLIC/404.html"

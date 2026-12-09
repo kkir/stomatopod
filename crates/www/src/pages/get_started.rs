@@ -21,7 +21,7 @@ pub fn GetStarted() -> Element {
                 "Get started"
             }
             p { class: "mt-4 text-text-2 text-[15px] leading-relaxed max-w-2xl",
-                "Local development setup. You need a long auth secret, a strong first-boot admin password, and an admin email."
+                "Run Stomatopod from source, create a source, and send it your first data. You need a long auth secret, a strong first-boot admin password, and an admin email."
             }
 
             div { class: "mt-10 space-y-4",
@@ -65,8 +65,8 @@ pub fn GetStarted() -> Element {
                     title: "4. Run".to_string(),
                     pre { class: "bg-black/40 rounded-lg p-3 sm:p-4 overflow-x-auto text-[12.5px] font-mono text-text-2 leading-relaxed",
                         "mise run dev\n\
-                         # Dashboard SSR at http://localhost:8080\n\
-                         # JSON API at /api/v1"
+                         # Console at http://localhost:8080\n\
+                         # JSON API at /api/v1, OTLP at /v1/metrics"
                     }
                     p { class: "mt-3 text-muted-1 text-[13px]",
                         "Seed demo traffic with "
@@ -76,11 +76,33 @@ pub fn GetStarted() -> Element {
                 }
 
                 Card {
-                    title: "5. Production".to_string(),
+                    title: "5. Send data".to_string(),
+                    p { class: "text-[13px] text-text-2 leading-relaxed mb-3",
+                        "Create a source in the console (or "
+                        code { class: "bg-black/40 rounded px-1 py-0.5 font-mono text-[12px]", "POST /api/v1/sources" }
+                        "), copy its ingest key, then push events and metrics:"
+                    }
+                    pre { class: "bg-black/40 rounded-lg p-3 sm:p-4 overflow-x-auto text-[12.5px] font-mono text-text-2 leading-relaxed",
+                        "curl -X POST http://localhost:8080/api/v1/metrics \\\n\
+                         \x20 -H \"Authorization: Bearer $INGEST_KEY\" -H 'Content-Type: application/json' \\\n\
+                         \x20 -d '[{{\"name\":\"cpu.usage\",\"value\":0.42,\"tags\":{{\"host\":\"web-1\"}}}}]'\n\
+                         \n\
+                         # or a file\n\
+                         STOMATOPOD_INGEST_KEY=$INGEST_KEY stoma import metrics pump-7.csv --tag device:pump-7"
+                    }
+                    p { class: "mt-3 text-muted-1 text-[13px]",
+                        "OpenTelemetry exporters can point at "
+                        code { class: "bg-black/40 rounded px-1 py-0.5 font-mono text-[12px]", "/v1/metrics" }
+                        " with the same key. For a website, paste the tracker snippet from the source page instead."
+                    }
+                }
+
+                Card {
+                    title: "6. Production".to_string(),
                     p { class: "text-[13px] text-text-2 leading-relaxed mb-3",
                         "Use Docker Compose or the published image. Mount a volume at "
                         code { class: "bg-black/40 rounded px-1 py-0.5 font-mono text-[12px]", "/app/data" }
-                        " so events survive restarts."
+                        " so your data survives restarts."
                     }
                     div { class: "flex flex-wrap gap-3",
                         a {

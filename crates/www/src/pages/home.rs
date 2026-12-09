@@ -32,13 +32,13 @@ pub fn Home() -> Element {
                 class: "relative mx-auto max-w-5xl px-4 sm:px-6 pt-12 sm:pt-20 pb-14 sm:pb-20 grid gap-10 lg:gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)] items-center",
                 div {
                     p { class: "text-teal-hi text-[12px] font-semibold uppercase tracking-[0.16em] mb-4",
-                        "Self-hosted analytics"
+                        "Self-hosted event and metrics platform"
                     }
                     h1 { class: "font-display font-bold text-[2.25rem] sm:text-5xl lg:text-[3.25rem] tracking-tight text-text-1 max-w-2xl leading-[1.1]",
-                        "Privacy-friendly web analytics you run yourself"
+                        "Your events and metrics, on your own box"
                     }
                     p { class: "mt-5 text-text-2 text-base sm:text-lg leading-relaxed max-w-xl",
-                        "Cookieless tracking, a dashboard, REST API, and CLI - one light binary with embedded storage. Co-host on a small VPS or the same machine as your product. AGPL-3.0 licensed."
+                        "Send events and metrics from apps, backends, scripts and devices over HTTP, OpenTelemetry or CSV. Query them with SQL, chart them, and alert on them. One light binary with embedded storage. AGPL-3.0 licensed."
                     }
                     div { class: "mt-8 flex flex-wrap items-center gap-3",
                         Link {
@@ -77,24 +77,24 @@ pub fn Home() -> Element {
                 "Built for operators and agents"
             }
             p { class: "text-muted-1 text-[14px] mb-8 max-w-2xl",
-                "A single-owner appliance: one org, one admin, many sites. No external database required."
+                "A single-owner appliance: one org, one admin, many sources. No external database required."
             }
             div { class: "grid gap-4 sm:grid-cols-2 lg:grid-cols-4",
                 ValueCard {
-                    title: "Cookieless by design".to_string(),
-                    body: "Browser tracker and server-side ingest without tracking cookies. Respect visitor privacy out of the box.".to_string(),
+                    title: "Any source".to_string(),
+                    body: "JSON events and metric points over HTTP, OTLP over HTTP or gRPC, CSV and NDJSON import, and a cookieless web tracker.".to_string(),
                 }
                 ValueCard {
-                    title: "Lightweight".to_string(),
-                    body: "Sample ~40 MiB RSS idle and ~80-100 MiB under moderate load - sized for a small box, not a dedicated analytics fleet.".to_string(),
+                    title: "SQL and rollups".to_string(),
+                    body: "Read-only SQL over your events and metrics, with 1-minute and 1-hour rollups so long ranges stay fast.".to_string(),
                 }
                 ValueCard {
                     title: "One binary".to_string(),
-                    body: "Dashboard, JSON API, tracker, and workers in a single process. Mount a volume and go.".to_string(),
+                    body: "Ingest, storage, console, JSON API, and alert workers in a single process. Mount a volume and go.".to_string(),
                 }
                 ValueCard {
                     title: "API + CLI".to_string(),
-                    body: "OpenAPI, the stoma CLI, and agent-friendly queries for funnels, pageviews, and digests.".to_string(),
+                    body: "OpenAPI, the stoma CLI, saved queries, and alerts on metrics, event counts, or any SQL value.".to_string(),
                 }
             }
         }
@@ -107,10 +107,10 @@ pub fn Home() -> Element {
                     "Compare"
                 }
                 h2 { class: "font-display font-bold text-xl sm:text-2xl tracking-tight text-text-1",
-                    "Plausible-class analytics, appliance ops"
+                    "One box instead of a stack"
                 }
                 p { class: "mt-3 text-text-2 text-[15px] leading-relaxed max-w-2xl",
-                    "Short orientation for self-hosters weighing privacy analytics tools. Stomatopod is a single binary with embedded storage: one process, mount a volume, co-host on a small box."
+                    "Where you might run Prometheus and Grafana for metrics next to Plausible or Umami for web traffic, Stomatopod keeps events and metrics in one place: one process, one volume, SQL on top."
                 }
                 div { class: "mt-6",
                     Link {
@@ -130,7 +130,7 @@ pub fn Home() -> Element {
                     "Run it on your own hardware"
                 }
                 p { class: "mt-3 text-muted-1 text-[14px] max-w-lg mx-auto",
-                    "Docker Compose or a release binary. Your data stays on your disk - without a heavy analytics stack."
+                    "Docker Compose or a release binary. Your data stays on your disk, without a heavy data stack."
                 }
                 div { class: "mt-6 flex flex-wrap justify-center gap-3",
                     Link {

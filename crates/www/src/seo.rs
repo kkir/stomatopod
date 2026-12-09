@@ -52,32 +52,33 @@ impl PageMeta {
     }
 }
 
-/// Home: repeat self-hosted / cookieless / Docker / one binary so the Pages
-/// URL can compete with the GitHub repo on those SERPs.
+/// Home: lead with the product class (self-hosted event and metrics
+/// platform) and repeat one binary / Docker so the Pages URL can compete
+/// with the GitHub repo on those searches.
 pub const HOME: PageMeta = PageMeta {
     path: "/",
-    title: "Self-hosted cookieless analytics in one Docker binary - Stomatopod",
-    description: "AGPL-3.0 open source, self-hosted, cookieless privacy analytics. One binary, Docker on a small VPS. A Plausible self-hosted and Umami alternative you run yourself.",
+    title: "Self-hosted event and metrics platform in one binary - Stomatopod",
+    description: "AGPL-3.0 open source, self-hosted platform for events and metrics. Ingest over HTTP, OpenTelemetry and CSV, query with SQL, chart and alert. One binary with embedded storage, run with Docker.",
 };
 
 pub const FEATURES: PageMeta = PageMeta {
     path: "/features/",
-    title: "Features: tracker, funnels, API, and CLI - Stomatopod",
-    description: "Cookieless tracker, dashboard, funnels, alerts, REST API, and the stoma CLI. Self-hosted privacy analytics in one process.",
+    title: "Features: ingest, SQL, charts, alerts, API and CLI - Stomatopod",
+    description: "HTTP and OpenTelemetry ingest, CSV import, a cookieless web tracker, SQL over events and metrics with rollups, alerts, a console, REST API and the stoma CLI.",
 };
 
-/// Compare: name the open-source / Plausible–Umami cluster without dropping
-/// the operator framing (single binary, embedded storage, cookieless, AGPL-3.0).
+/// Compare: orient readers who would otherwise assemble a metrics stack
+/// (Prometheus + Grafana) next to a web analytics tool (Plausible / Umami).
 pub const COMPARE: PageMeta = PageMeta {
     path: "/compare/",
-    title: "Open source Plausible/Umami alternative on a small VPS - Stomatopod",
-    description: "AGPL-3.0 open source self-hosted analytics compared to Plausible CE, Umami, and GoatCounter. Cookieless, single binary, embedded storage on a small VPS.",
+    title: "Open source Prometheus + Grafana and Plausible alternative - Stomatopod",
+    description: "How a self-hosted, open source event and metrics platform compares to Prometheus with Grafana and to Plausible or Umami. Single binary, embedded storage, SQL.",
 };
 
 pub const GET_STARTED: PageMeta = PageMeta {
     path: "/get-started/",
-    title: "Get started with Docker: self-hosted analytics - Stomatopod",
-    description: "Install Stomatopod locally or with Docker Compose. One binary, cookieless privacy analytics, persistent volume, first-boot admin.",
+    title: "Get started with Docker: self-hosted events and metrics - Stomatopod",
+    description: "Install Stomatopod with Docker Compose or from source, create a source, and send your first events and metrics. Persistent volume, first-boot admin.",
 };
 
 /// Pre-rendered into root `404.html` (the Pages error document). Not a
@@ -169,16 +170,29 @@ mod tests {
     }
 
     #[test]
-    fn home_repeats_self_hosted_cookieless_docker_one_binary() {
+    fn home_names_product_class_docker_and_one_binary() {
         for hay in [HOME.title, HOME.description] {
             let lower = hay.to_ascii_lowercase();
             assert!(lower.contains("self-hosted"), "{hay}");
-            assert!(lower.contains("cookieless"), "{hay}");
-            assert!(lower.contains("docker"), "{hay}");
             assert!(
-                lower.contains("one binary") || lower.contains("one docker binary"),
+                lower.contains("event") && lower.contains("metrics"),
                 "{hay}"
             );
+            assert!(lower.contains("one binary"), "{hay}");
+        }
+        assert!(HOME.description.to_ascii_lowercase().contains("docker"));
+        assert!(HOME.description.contains("OpenTelemetry"));
+        assert!(HOME.description.contains("SQL"));
+    }
+
+    #[test]
+    fn copy_no_longer_pitches_web_analytics_only() {
+        for page in PUBLIC_PAGES {
+            for hay in [page.title, page.description] {
+                let lower = hay.to_ascii_lowercase();
+                assert!(!lower.contains("privacy analytics"), "{hay}");
+                assert!(!lower.contains("cookieless analytics"), "{hay}");
+            }
         }
     }
 
@@ -227,30 +241,24 @@ mod tests {
         let title = COMPARE.title.to_ascii_lowercase();
         assert!(title.contains("open source"), "{}", COMPARE.title);
         assert!(
-            title.contains("plausible") && title.contains("umami"),
+            title.contains("prometheus")
+                && title.contains("grafana")
+                && title.contains("plausible"),
             "{}",
             COMPARE.title
-        );
-        assert_eq!(
-            COMPARE.title,
-            "Open source Plausible/Umami alternative on a small VPS - Stomatopod"
         );
     }
 
     #[test]
     fn compare_description_mentions_license_and_peers() {
         let desc = COMPARE.description.to_ascii_lowercase();
-        assert!(
-            desc.contains("mit") || desc.contains("open source"),
-            "{}",
-            COMPARE.description
-        );
+        assert!(desc.contains("open source"), "{}", COMPARE.description);
+        assert!(desc.contains("prometheus"), "{}", COMPARE.description);
         assert!(
             desc.contains("plausible") || desc.contains("umami"),
             "{}",
             COMPARE.description
         );
-        assert!(desc.contains("cookieless"), "{}", COMPARE.description);
         assert!(desc.contains("single binary"), "{}", COMPARE.description);
         assert!(desc.contains("embedded storage"), "{}", COMPARE.description);
     }
