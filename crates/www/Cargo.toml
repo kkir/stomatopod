@@ -1,41 +1,33 @@
 [package]
 name = "stomatopod-www"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
+rust-version = "1.99"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Stomatopod marketing website (Dioxus SSG for GitHub Pages)"
+description = "Stomatopod marketing website: Topcoat pages rendered to static HTML for GitHub Pages"
 
 [lib]
 name = "stomatopod_www"
 path = "src/lib.rs"
 
+# `stomatopod-www build --out <dir>` writes the static site;
+# `stomatopod-www serve` previews it locally.
 [[bin]]
 name = "stomatopod-www"
 path = "src/main.rs"
 
-[features]
-default = ["server"]
-# Browser build: hydrate the pre-rendered static pages.
-web = ["dioxus/web"]
-# Native build: used at SSG bundle time to pre-render routes into public/.
-server = ["dioxus/server"]
-
 [dependencies]
-dioxus = { version = "0.7.9", features = ["fullstack", "router"] }
-stomatopod-ui = { path = "../ui" }
+topcoat = { version = "0.12.1", features = ["tailwind"] }
+# Bundling runs in-process from the built binary, so no Topcoat CLI is needed.
+topcoat-asset = { version = "0.12.1", features = ["bundler"] }
+tokio = { workspace = true }
+http = "1"
+http-body-util = { workspace = true }
+anyhow = { workspace = true }
+# Scratch directory for the asset bundle during `build`.
+tempfile = { workspace = true }
 
-# Browser-only: hero mascot scroll parallax. Target-gated so the SSG/native
-# build never pulls wasm crates.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = [
-    "Window",
-    "Document",
-    "Element",
-    "HtmlElement",
-    "CssStyleDeclaration",
-    "EventTarget",
-    "MediaQueryList",
-] }
+[build-dependencies]
+topcoat = { version = "0.12.1", default-features = false, features = ["tailwind"] }

@@ -16,8 +16,8 @@
 /// Apex origin. Canonicals, the sitemap, and og:image always use this host.
 pub const SITE_ORIGIN: &str = "https://stoma.top";
 
-/// Default Open Graph / Twitter card. Stable path (not a Dioxus-hashed
-/// asset) so the URL in `<head>` matches the file in `public/assets/`.
+/// Default Open Graph / Twitter card. Stable path (not a content-hashed
+/// Topcoat asset) so the URL in `<head>` matches the file in `public/assets/`.
 pub const OG_IMAGE_PATH: &str = "/assets/og.png";
 pub const OG_IMAGE_WIDTH: u32 = 1200;
 pub const OG_IMAGE_HEIGHT: u32 = 630;

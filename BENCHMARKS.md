@@ -17,7 +17,7 @@ Artifacts land in `target/bench/memory/<run-id>/` (`report.md`, `report.json`,
 
 | Item | Detail |
 |------|--------|
-| Binary | Release fullstack server from `mise run ui:bundle` (`target/dx/stomatopod/release/web/server`) |
+| Binary | Release server (`target/release/stomatopod`, built by `mise run bench:memory`) |
 | RSS | `ps -o rss=` on the server PID every 1s (KiB, reported as MiB). Median and max over the scenario window |
 | Loadgen | `stomatopod-seed` (`--rps` / `--duration` for sustained pageview POSTs to `/api/v1/event`) |
 | Warm corpus | ~25k historical pageviews over 30 days before the RPS ladder |

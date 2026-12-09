@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - "crates/www/**"
-      - "crates/ui/**"
       - "scripts/prepare-www-artifact.sh"
       - ".github/workflows/pages.yml"
       - "Cargo.lock"
@@ -22,30 +21,23 @@ concurrency:
 
 jobs:
   build:
-    name: Build SSG
+    name: Build static site
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
 
       - name: Cache cargo + build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
 
-      - name: Install dioxus-cli
-        run: cargo install dioxus-cli --version 0.7.9 --locked
-
-      - name: Build marketing site (SSG)
-        # dx bundle in 0.7.9 does not run pre-render (TODO in CLI); use dx build --ssg.
-        # force-sequential: client public/ assets before SSG writes HTML.
-        run: cd crates/www && dx build --platform web --ssg --release --force-sequential
-        env:
-          CI: true
+      # Renders every Topcoat page in-process and writes HTML plus the
+      # bundled stylesheet and images to target/www.
+      - name: Build marketing site
+        run: cargo run --release -p stomatopod-www -- build --out target/www
 
       - name: Prepare Pages artifact
         run: bash scripts/prepare-www-artifact.sh
@@ -59,7 +51,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: target/dx/stomatopod-www/release/web/public
+          path: target/www
 
   deploy:
     name: Deploy to GitHub Pages

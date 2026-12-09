@@ -23,7 +23,7 @@ stomatopod-core              domain, traits, query DTOs, errors, config
                             │
                             └─ stomatopod-web   `stomatopod` serve binary: API + console
 
-stomatopod-www  (SSG marketing / GitHub Pages) ── stomatopod-ui  (marketing components + theme CSS)
+stomatopod-www  Topcoat marketing site, rendered to static HTML for GitHub Pages
 
 bin/stoma, bin/seed          CLI and demo seeder
 ```
@@ -35,10 +35,9 @@ bin/stoma, bin/seed          CLI and demo seeder
 | `stomatopod-ingest` | Browser/server event ingest pipeline |
 | `stomatopod-alerts` | Analytics alert evaluation and delivery |
 | `stomatopod-api` | HTTP API and appliance auth (no UI) |
-| `stomatopod-ui` | Dioxus components and brand CSS for the marketing site |
 | `stomatopod-app` | Topcoat console: server-rendered pages, SVG charts, one UI SDK web component |
 | `stomatopod-web` | Process wiring and the server binary; mounts `stomatopod-app` at `/` |
-| `stomatopod-www` | Static marketing site (Dioxus SSG) |
+| `stomatopod-www` | Marketing site: Topcoat pages and Tailwind, written to static HTML by `stomatopod-www build` |
 
 ## Data model
 

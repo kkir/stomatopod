@@ -332,8 +332,9 @@ sets `STOMATOPOD_CONSOLE_ASSETS`.
 
 ### Marketing site
 
-Public site in [`crates/www`](./crates/www), shared design system in
-[`crates/ui`](./crates/ui). Deployed to GitHub Pages (see `.github/workflows/pages.yml`).
+Public site in [`crates/www`](./crates/www): Topcoat pages and Tailwind, like the
+console, rendered to static HTML and deployed to GitHub Pages (see
+`.github/workflows/pages.yml`).
 
 ```bash
 mise run www:serve
@@ -350,9 +351,8 @@ mise run www:bundle
 | `stomatopod-alerts` | `crates/alerts` | Alert evaluation and delivery |
 | `stomatopod-api` | `crates/api` | REST API (no UI) |
 | `stomatopod-app` | `crates/app` | Topcoat console at `/` |
-| `stomatopod-ui` | `crates/ui` | Marketing-site design system |
 | `stomatopod-web` | `crates/web` | Server binary (API + console) |
-| `stomatopod-www` | `crates/www` | Marketing site (SSG) |
+| `stomatopod-www` | `crates/www` | Marketing site (Topcoat, static build) |
 | `stomatopod-cli` | `bin/stoma` | `stoma` query CLI |
 
 Architecture and crate boundaries: [`ARCHITECTURE.md`](./ARCHITECTURE.md).

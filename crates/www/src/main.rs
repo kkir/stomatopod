@@ -1,28 +1,41 @@
-//! Marketing site entry point. `dx` compiles this crate twice:
-//!
-//! - to wasm with the `web` feature (hydrating client);
-//! - to native with the `server` feature (SSG pre-render + optional local serve).
+//! `stomatopod-www build [--out DIR]` writes the static marketing site
+//! (default `target/www`); `stomatopod-www serve [--addr ADDR]` previews it
+//! on a local server (default `127.0.0.1:8081`).
 
-use dioxus::prelude::*;
+use std::path::PathBuf;
 
-fn main() {
-    dioxus::LaunchBuilder::new()
-        .with_cfg(server_only! {
-            // Incremental renderer writes pre-rendered HTML for `dx build --ssg`.
-            // Avoid out-of-order streaming: it has caused client-side
-            // `RefCell already borrowed` panics during hydration on this app.
-            ServeConfig::builder().incremental(
-                dioxus::server::IncrementalRendererConfig::new()
-                    .static_dir(
-                        std::env::current_exe()
-                            .unwrap()
-                            .parent()
-                            .unwrap()
-                            .join("public"),
-                    )
-                    // Keep wasm/JS/CSS assets already placed in public/.
-                    .clear_cache(false),
-            )
-        })
-        .launch(stomatopod_www::App);
+const USAGE: &str = "usage: stomatopod-www build [--out DIR] | serve [--addr ADDR]";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let exe = std::fs::read(std::env::current_exe()?)?;
+    match args.first().map(String::as_str) {
+        Some("build") => {
+            let out = flag("--out").map_or_else(default_out, PathBuf::from);
+            stomatopod_www::build_site(&exe, &out).await?;
+            println!("Wrote the marketing site to {}", out.display());
+        }
+        Some("serve") => {
+            let addr = flag("--addr").unwrap_or_else(|| "127.0.0.1:8081".into());
+            let bundle = std::env::temp_dir().join("stomatopod-www-serve");
+            let assets = stomatopod_www::bundle_assets(&exe, &bundle)?;
+            let listener = tokio::net::TcpListener::bind(&addr).await?;
+            println!("Serving the marketing site at http://{addr}");
+            topcoat::serve(listener, stomatopod_www::router(assets)).await?;
+        }
+        _ => anyhow::bail!(USAGE),
+    }
+    Ok(())
+}
+
+/// `target/www` in the workspace.
+fn default_out() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/www")
 }
