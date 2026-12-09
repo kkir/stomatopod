@@ -12,61 +12,53 @@ const DEPLOY_URL: &str = "https://github.com/kkir/stomatopod/blob/main/DEPLOY.md
 struct CompareRow {
     label: &'static str,
     stomatopod: &'static str,
-    plausible: &'static str,
-    umami: &'static str,
-    goatcounter: &'static str,
+    metrics_stack: &'static str,
+    web_analytics: &'static str,
 }
 
 /// Same rows as README "Compared to common options". Keep them in lockstep.
 const ROWS: &[CompareRow] = &[
     CompareRow {
-        label: "Cookieless tracking",
+        label: "Events with properties",
         stomatopod: "Yes",
-        plausible: "Yes",
-        umami: "Yes",
-        goatcounter: "Yes",
+        metrics_stack: "No (metrics only)",
+        web_analytics: "Web events",
     },
     CompareRow {
-        label: "External DB required",
-        stomatopod: "No (embedded)",
-        plausible: "Yes (Postgres/ClickHouse)",
-        umami: "Yes (SQL)",
-        goatcounter: "SQLite/Postgres",
+        label: "Metrics / time series",
+        stomatopod: "Yes, with rollups",
+        metrics_stack: "Yes",
+        web_analytics: "No",
+    },
+    CompareRow {
+        label: "How data arrives",
+        stomatopod: "Push: HTTP, OTLP, CSV/NDJSON, web tracker",
+        metrics_stack: "Mostly pull (scrape)",
+        web_analytics: "Web tracker, event API",
+    },
+    CompareRow {
+        label: "Query language",
+        stomatopod: "SQL",
+        metrics_stack: "PromQL",
+        web_analytics: "Dashboard filters, API",
+    },
+    CompareRow {
+        label: "Alerts",
+        stomatopod: "Built in (metric, event count, SQL)",
+        metrics_stack: "Alertmanager or Grafana alerting",
+        web_analytics: "Not the focus",
     },
     CompareRow {
         label: "Process model",
-        stomatopod: "Single binary",
-        plausible: "App + DB",
-        umami: "App + DB",
-        goatcounter: "Single binary",
-    },
-    CompareRow {
-        label: "Footprint class",
-        stomatopod: "~40 MiB idle (sample)",
-        plausible: "Heavier stack",
-        umami: "App + DB",
-        goatcounter: "Very light",
-    },
-    CompareRow {
-        label: "Multi-site",
-        stomatopod: "Yes (one owner)",
-        plausible: "Yes",
-        umami: "Yes",
-        goatcounter: "Yes",
+        stomatopod: "Single binary, embedded storage",
+        metrics_stack: "Several services",
+        web_analytics: "App + database",
     },
     CompareRow {
         label: "License",
         stomatopod: "AGPL-3.0",
-        plausible: "AGPL",
-        umami: "MIT",
-        goatcounter: "EUPL / fair use",
-    },
-    CompareRow {
-        label: "API + CLI",
-        stomatopod: "REST, OpenAPI, stoma",
-        plausible: "API",
-        umami: "API",
-        goatcounter: "API",
+        metrics_stack: "Apache-2.0 / AGPL-3.0",
+        web_analytics: "AGPL (Plausible CE) / MIT (Umami)",
     },
 ];
 
@@ -80,10 +72,10 @@ pub fn Compare() -> Element {
                 "Compare"
             }
             h1 { class: "font-display font-bold text-3xl sm:text-4xl tracking-tight text-text-1 max-w-3xl leading-[1.15]",
-                "Open source Plausible/Umami alternative on a small VPS"
+                "One box instead of Prometheus + Grafana and a web analytics tool"
             }
             p { class: "mt-4 text-text-2 text-[15px] leading-relaxed max-w-2xl",
-                "Stomatopod is AGPL-3.0 open source self-hosted analytics. "
+                "Stomatopod is an AGPL-3.0 open source, self-hosted event and metrics platform. "
                 a {
                     class: "text-teal-hi hover:underline",
                     href: "{GITHUB_URL}",
@@ -91,19 +83,19 @@ pub fn Compare() -> Element {
                     rel: "noopener noreferrer",
                     "Source on GitHub"
                 }
-                ". Short orientation for self-hosters evaluating privacy analytics tools. The goal is to decide whether Stomatopod fits your box, not to rank products."
+                ". Short orientation for self-hosters who would otherwise run a metrics stack next to a web analytics tool. The goal is to decide whether Stomatopod fits your box, not to rank products."
             }
 
             // Positioning
             Card {
-                title: "Appliance ops, familiar product class".to_string(),
+                title: "Events and metrics in one appliance".to_string(),
                 p { class: "text-[14px] text-text-2 leading-relaxed",
-                    "Stomatopod sits in the Plausible/Umami-class category with an appliance ops shape: one process, mount a volume, co-host on a small box. One org, many sites, you own the box. AGPL-3.0 licensed."
+                    "Stomatopod stores named events with properties and numeric metric points side by side, and lets you query both with SQL. It has an appliance ops shape: one process, mount a volume, co-host on a small box. One org, many sources, you own the box. AGPL-3.0 licensed."
                 }
                 p { class: "mt-3 text-[14px] text-text-2 leading-relaxed",
-                    "Cookieless browser tracker and server-side ingest. Dashboard, REST API, OpenAPI, and the "
+                    "HTTP and OpenTelemetry ingest, file import, and a cookieless web tracker. Console, REST API, OpenAPI, and the "
                     code { class: "bg-black/40 rounded px-1 py-0.5 font-mono text-[12px]", "stoma" }
-                    " CLI in a single binary. Storage is embedded (SQLite metadata, WAL, Parquet partitions) so you do not stand up Postgres or Redis for analytics."
+                    " CLI in a single binary. Storage is embedded (SQLite metadata, WAL, Parquet partitions) so you do not stand up Postgres, ClickHouse, or a time-series database next to it."
                 }
                 p { class: "mt-3 text-[13px] text-muted-1 leading-relaxed",
                     "Sample idle RSS is about 40 MiB on the checked-in run. See "
@@ -126,7 +118,7 @@ pub fn Compare() -> Element {
                     "Side by side"
                 }
                 p { class: "text-muted-1 text-[13.5px] leading-relaxed mb-4 max-w-2xl",
-                    "Numbers and feature sets move. Verify current docs for peers. Stomatopod figures come from "
+                    "Numbers and feature sets move, and each peer has plugins and add-ons this table leaves out. Verify current docs for peers. Stomatopod figures come from "
                     a {
                         class: "text-teal-hi hover:underline",
                         href: "{BENCHMARKS_URL}",
@@ -137,9 +129,9 @@ pub fn Compare() -> Element {
                     " and the project README."
                 }
                 div { class: "overflow-x-auto rounded-xl border border-border-1 bg-surface-1 shadow-sm shadow-inner-hi",
-                    table { class: "w-full min-w-[40rem] text-left text-[13px] border-collapse",
+                    table { class: "w-full min-w-[44rem] text-left text-[13px] border-collapse",
                         caption { class: "sr-only",
-                            "Comparison of Stomatopod, Plausible CE, Umami, and GoatCounter"
+                            "Comparison of Stomatopod, Prometheus with Grafana, and Plausible CE or Umami"
                         }
                         thead {
                             tr { class: "border-b border-border-1 text-muted-1 text-[11.5px] uppercase tracking-[0.08em]",
@@ -147,9 +139,8 @@ pub fn Compare() -> Element {
                                 th { class: "px-3.5 py-3 sm:px-4 font-semibold text-text-1 bg-teal-soft", scope: "col",
                                     "Stomatopod"
                                 }
-                                th { class: "px-3.5 py-3 sm:px-4 font-semibold", scope: "col", "Plausible CE" }
-                                th { class: "px-3.5 py-3 sm:px-4 font-semibold", scope: "col", "Umami" }
-                                th { class: "px-3.5 py-3 sm:px-4 font-semibold", scope: "col", "GoatCounter" }
+                                th { class: "px-3.5 py-3 sm:px-4 font-semibold", scope: "col", "Prometheus + Grafana" }
+                                th { class: "px-3.5 py-3 sm:px-4 font-semibold", scope: "col", "Plausible CE / Umami" }
                             }
                         }
                         tbody {
@@ -167,9 +158,8 @@ pub fn Compare() -> Element {
                                     td { class: "px-3.5 py-3 sm:px-4 text-text-1 font-medium bg-teal-soft",
                                         "{row.stomatopod}"
                                     }
-                                    td { class: "px-3.5 py-3 sm:px-4 text-text-2", "{row.plausible}" }
-                                    td { class: "px-3.5 py-3 sm:px-4 text-text-2", "{row.umami}" }
-                                    td { class: "px-3.5 py-3 sm:px-4 text-text-2", "{row.goatcounter}" }
+                                    td { class: "px-3.5 py-3 sm:px-4 text-text-2", "{row.metrics_stack}" }
+                                    td { class: "px-3.5 py-3 sm:px-4 text-text-2", "{row.web_analytics}" }
                                 }
                             }
                         }
@@ -182,19 +172,19 @@ pub fn Compare() -> Element {
                 Card {
                     title: "A good fit when".to_string(),
                     ul { class: "list-disc pl-5 space-y-2 text-[13.5px] text-text-2 leading-relaxed",
-                        li { "You want cookieless analytics you run yourself, on a small VPS or the same machine as the product." }
-                        li { "You would rather not operate Postgres, ClickHouse, or Redis just to count pageviews." }
-                        li { "One organization and one admin is enough, with many sites under that owner." }
-                        li { "You want a dashboard plus a JSON API, OpenAPI, and a CLI for humans and agents." }
+                        li { "You want events and metrics from apps, backends, scripts, or devices in one place you run yourself." }
+                        li { "You would rather push data (HTTP, OTLP, CSV) and ask questions in SQL than learn a new query language." }
+                        li { "You would rather not operate Postgres, ClickHouse, or a separate time-series database." }
+                        li { "One organization and one admin is enough, with many sources under that owner." }
                     }
                 }
                 Card {
                     title: "Another option may fit better when".to_string(),
                     ul { class: "list-disc pl-5 space-y-2 text-[13.5px] text-text-2 leading-relaxed",
-                        li { "You already run Plausible CE or Umami and are happy with an app-plus-database stack." }
-                        li { "You want the lightest possible process and a smaller feature surface (GoatCounter is in that class)." }
-                        li { "You need a multi-tenant or hosted SaaS rather than a single-owner appliance." }
-                        li { "A specific license (AGPL, EUPL) or an existing ecosystem matters more than the ops shape." }
+                        li { "You already scrape many Prometheus exporters and rely on PromQL dashboards." }
+                        li { "You only need web traffic numbers and are happy with Plausible CE or Umami." }
+                        li { "You need logs and traces as well as metrics, or a multi-tenant or hosted service." }
+                        li { "A specific license or an existing ecosystem matters more than the ops shape." }
                     }
                 }
             }
@@ -220,7 +210,7 @@ pub fn Compare() -> Element {
                          docker compose up -d"
                     }
                     p { class: "mt-3 text-muted-1 text-[13px] leading-relaxed",
-                        "Open http://localhost:8080, sign in with the admin password you set, create a site, and paste the tracker snippet. Platform notes (volumes, health probes, Fly, Railway, Kubernetes) are in "
+                        "Open http://localhost:8080, sign in with the admin password you set, create a source, and send it events or metrics (or paste the tracker snippet for a website). Platform notes (volumes, health probes, Fly, Railway, Kubernetes) are in "
                         a {
                             class: "text-teal-hi hover:underline",
                             href: "{DEPLOY_URL}",

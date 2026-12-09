@@ -17,14 +17,14 @@ struct Feature {
 /// Left column of the masonry stack (taller mocks + one short card).
 const LEFT: &[Feature] = &[
     Feature {
-        title: "Browser tracker",
-        body: "Drop-in /tracker.js for pageviews and custom events. Server-side ingest when you prefer not to run script in the browser.",
-        preview: Some(FeaturePreview::Tracker),
+        title: "Ingest from anything",
+        body: "POST JSON events and metric points with a source ingest key, send OpenTelemetry metrics over OTLP/HTTP or gRPC, or import CSV and NDJSON files with the stoma CLI.",
+        preview: Some(FeaturePreview::Ingest),
     },
     Feature {
-        title: "Funnels",
-        body: "Multi-step conversion paths with step filters. Define and inspect funnels from the dashboard or API.",
-        preview: Some(FeaturePreview::Funnels),
+        title: "SQL over your data",
+        body: "Read-only SQL (DataFusion dialect) over each source's events and metrics, plus 1-minute and 1-hour rollup tables. Save a query once and run it from the console, API, or CLI.",
+        preview: Some(FeaturePreview::Sql),
     },
     Feature {
         title: "REST API + OpenAPI",
@@ -33,12 +33,12 @@ const LEFT: &[Feature] = &[
     },
     Feature {
         title: "Embedded storage",
-        body: "SQLite metadata, WAL, and Parquet partitions on a local volume. No Postgres or managed DB required.",
+        body: "SQLite metadata, WAL, and Parquet partitions on a local volume, with separate retention for raw points and rollups. No Postgres or managed DB required.",
         preview: None,
     },
     Feature {
         title: "Lightweight footprint",
-        body: "Sample ~40 MiB RSS idle and ~80-100 MiB under moderate load, with headroom around ~1000 pageview RPS in the same process. Co-host with your app or run on a small VPS.",
+        body: "Sample ~40 MiB RSS idle and ~80-100 MiB under moderate load, with headroom around ~1000 tracker events per second in the same process. Co-host with your app or run on a small VPS.",
         preview: None,
     },
 ];
@@ -46,18 +46,23 @@ const LEFT: &[Feature] = &[
 /// Right column (remaining mocks + short card so columns balance).
 const RIGHT: &[Feature] = &[
     Feature {
-        title: "Dashboard",
-        body: "Dashboard UI for pageviews, funnels, campaigns, alerts, and digests - same design system as this site.",
+        title: "Console",
+        body: "A server-rendered console for sources, metric charts, SQL, events, funnels, campaigns, and alerts - same design system as this site.",
         preview: Some(FeaturePreview::Dashboard),
     },
     Feature {
         title: "Alerts & digests",
-        body: "Threshold alerts to webhooks or Slack, plus scheduled digests so you catch changes without living in the UI.",
+        body: "Checked every minute: a metric over a window, an event count, or the value of any SQL query. Notify Slack, Telegram, or a signed webhook, and get scheduled digests.",
         preview: Some(FeaturePreview::Alerts),
     },
     Feature {
+        title: "Web analytics included",
+        body: "When a source is a website, drop in the cookieless /tracker.js for pageviews and custom events, then read traffic, funnels, and campaigns.",
+        preview: Some(FeaturePreview::Tracker),
+    },
+    Feature {
         title: "stoma CLI",
-        body: "Query pageviews, events, and funnels from the terminal. Built for humans and automation alike.",
+        body: "Import files, read metric series, run SQL and saved queries, and manage alerts from the terminal. Built for humans and automation alike.",
         preview: Some(FeaturePreview::Cli),
     },
     Feature {
@@ -78,10 +83,10 @@ pub fn Features() -> Element {
                 "Product"
             }
             h1 { class: "font-display font-bold text-3xl sm:text-4xl tracking-tight text-text-1",
-                "Everything you need to understand traffic"
+                "Collect, query, and alert on your own data"
             }
             p { class: "mt-3 text-text-2 text-[15px] leading-relaxed max-w-2xl",
-                "Stomatopod is a privacy-friendly analytics appliance: cookieless collection, self-hosted storage, a small process footprint, and tools for both dashboards and agents."
+                "Stomatopod is a self-hosted event and metrics platform: ingest from any source, embedded storage, SQL, charts, and alerts in one small process, with tools for both people and agents."
             }
         }
 
@@ -103,7 +108,7 @@ pub fn Features() -> Element {
                     "Resource numbers are measured, not guessed"
                 }
                 p { class: "mt-2 text-muted-1 text-[13.5px] leading-relaxed max-w-3xl",
-                    "We run a release binary through an idle / warm / ~10 / ~100 / ~1000 pageview-RPS ladder and sample process RSS. Reproduce with "
+                    "We run a release binary through an idle / warm / ~10 / ~100 / ~1000 events-per-second ladder (tracker traffic) and sample process RSS. Reproduce with "
                     code { class: "text-text-2 text-[12px] font-mono", "mise run bench:memory" }
                     " or read "
                     a {

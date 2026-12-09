@@ -27,7 +27,7 @@ const STATS: &[Stat] = &[
     Stat {
         value: "~1000/s",
         label: "Ingest headroom",
-        hint: "Pageviews sustained in sample",
+        hint: "Tracker events sustained in sample",
     },
     Stat {
         value: "1 process",
@@ -52,7 +52,7 @@ pub fn BenchmarkStrip() -> Element {
                             "Light enough to co-host"
                         }
                         p { class: "mt-2 text-muted-1 text-[14px] max-w-xl leading-relaxed",
-                            "Run analytics on a small VPS or the same machine as the product you measure. One binary, embedded storage, no external database."
+                            "Run it on a small VPS or the same machine as the systems you measure. One binary, embedded storage, no external database."
                         }
                     }
                     a {

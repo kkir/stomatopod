@@ -113,7 +113,7 @@ fn SiteFooter() -> Element {
             class: "border-t border-border-1 bg-bg-2/40",
             div { class: "mx-auto max-w-5xl px-4 sm:px-6 py-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-[13px] text-muted-1",
                 p {
-                    "Stomatopod - privacy-friendly web analytics. "
+                    "Stomatopod - self-hosted events and metrics. "
                     span { class: "text-muted-2", "AGPL-3.0 licensed." }
                 }
                 div { class: "flex flex-wrap gap-4",
